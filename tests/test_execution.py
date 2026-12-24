@@ -567,3 +567,13 @@ def test_matplotlib_config_stays_out_of_the_home_directory(tmp_path) -> None:
     env = _scrubbed_env(tmp_path)
     assert "MPLCONFIGDIR" in env
     assert not env["MPLCONFIGDIR"].startswith(str(__import__("pathlib").Path.home() / ".config"))
+
+
+def test_a_bare_expression_is_evaluated_against_df() -> None:
+    """# FIXES B1: `<Expr ...>` came back as the answer, and the narrator invented a number."""
+    code = 'result = pl.col("x").median()'
+    outcome = run(code, pl.DataFrame({"x": [1, 2, 3]}), gate=check(code))
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.kind == "frame"
+    assert outcome.frame is not None and outcome.frame.item() == 2

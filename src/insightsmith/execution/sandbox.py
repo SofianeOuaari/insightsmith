@@ -202,6 +202,11 @@ try:
     exec(compile(_src, "snippet.py", "exec"), _ns)
     result = _ns.get("result")
     fig = _ns.get("fig")
+    # A bare expression is a question about df, not an answer: its repr would
+    # come back as the result. Evaluated against df as the snippet left it, a
+    # 1x1 answer then takes the same path as any other frame.
+    if isinstance(result, pl.Expr):
+        result = _ns.get("df", df).select(result)
     # A LazyFrame is a query plan, not an answer. Collecting it here rather than
     # rejecting it keeps the guide's lazy-first advice usable, and doing it
     # inside the try means a plan that fails to execute reports the real error.

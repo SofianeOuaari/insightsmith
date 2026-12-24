@@ -7,8 +7,11 @@ different kind of help and the one a model short of composition needs.
 
 from __future__ import annotations
 
+import random
 import re
+import warnings
 
+import polars as pl
 import pytest
 
 from insightsmith.agents.coder import RECIPE_BUDGET, CoderAgent
@@ -136,7 +139,9 @@ def test_the_new_shapes_carry_their_correctness_lessons() -> None:
 
     rate = book["Rate of a yes or no outcome by category"]
     assert "not a count" in rate, "a rate is a mean of a flag, not a row count"
-    assert "pl.len()" in rate and ">= 30" in rate, "and it must carry and guard n"
+    assert "pl.len()" in rate and "rather than silently dropped" in rate, (
+        "carry n, and keep every group"
+    )
 
     top = book["Top N groups by an aggregate"]
     assert "not `sort().head()`" in top, "aggregate first, then sort"
@@ -193,3 +198,108 @@ def test_every_recipe_snippet_passes_the_gate(engine: Engine) -> None:
     for title, code in snippets:
         verdict = check(code)
         assert verdict.allowed, f"{title}: {verdict.reasons}"
+
+
+def _csv_typed_frame() -> pl.DataFrame:
+    """The books' placeholder columns, typed the way a CSV loads them.
+
+    Dates are text, a yes/no flag is ``"Yes"``/``"No"`` text, a measure has
+    nulls, and one category holds six rows, as Central does in the evaluation
+    data. A recipe that fails here fails for every model that copies it.
+    """
+    rng = random.Random(0)  # noqa: S311 - reproducible test data, not a secret
+    n = 406
+
+    def pick(options: list[str], k: int = n) -> list[str]:
+        return [rng.choice(options) for _ in range(k)]
+
+    def uniform(low: float, high: float) -> list[float]:
+        return [rng.uniform(low, high) for _ in range(n)]
+
+    return pl.DataFrame(
+        {
+            "category": pick(["North", "South", "East", "West"], n - 6) + ["Central"] * 6,
+            "second_category": pick(["A", "B", "C"]),
+            "first_category": pick(["x", "y"]),
+            "row_category": pick(["r1", "r2"]),
+            "column_category": pick(["c1", "c2", "c3"]),
+            "group_column": pick(["Yes", "No"]),
+            "flag_column": pick(["Yes", "No"]),
+            "measure": [None if i % 37 == 0 else round(rng.uniform(1, 500), 2) for i in range(n)],
+            "numerator": uniform(1, 50),
+            "denominator": uniform(50, 100),
+            "numeric_column": uniform(0, 100),
+            "first_column": uniform(0, 1),
+            "second_column": uniform(0, 1),
+            "driver_column": pick(["low", "mid", "high"]),
+            "outcome_column": uniform(0, 10),
+            "value_column": pick(["p", "q", "r"]),
+            "id_column": [f"ID{rng.randint(1, 120)}" for _ in range(n)],
+            "date_column": [
+                f"2025-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}" for _ in range(n)
+            ],
+        }
+    )
+
+
+def _run_recipe(engine: Engine, code: str, title: str) -> object:
+    """Run one recipe with the names the sandbox gives a snippet, and return ``result``."""
+    frame = _csv_typed_frame()
+    if engine is Engine.POLARS:
+        scope: dict[str, object] = {"df": frame, "pl": pl, "result": None}
+    else:
+        pd = pytest.importorskip("pandas")
+        pytest.importorskip("pyarrow")
+        scope = {"df": frame.to_pandas(), "pd": pd, "result": None}
+    with warnings.catch_warnings():
+        # The sandbox does not turn warnings into errors, so a deprecation does
+        # not fail a snippet there; only pytest's filterwarnings would.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        exec(compile(code, title, "exec"), scope)  # noqa: S102 - recipe text, not model output
+    return scope["result"]
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+def test_every_recipe_snippet_runs_on_data_loaded_from_a_csv(engine: Engine) -> None:
+    """# FIXES RC1: a model copies its recipe, so a recipe that fails fails the answer."""
+    snippets = [
+        (f"{section.number} {section.title}", code)
+        for section in sections(spec_for(engine).recipes)
+        for code in re.findall(r"```python\n(.*?)```", section.body, re.S)
+    ]
+    assert len(snippets) >= 20
+
+    failures = []
+    for title, code in snippets:
+        try:
+            result = _run_recipe(engine, code, title)
+        except Exception as exc:
+            failures.append(f"{title}: {type(exc).__name__}: {str(exc).splitlines()[0]}")
+        else:
+            if result is None:
+                failures.append(f"{title}: assigns no result")
+
+    assert not failures, "\n".join(failures)
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+def test_the_rate_recipe_gives_the_share_of_yes_rows_for_every_group(engine: Engine) -> None:
+    """# FIXES RC1: astype(bool) turned every "Yes"/"No" row True, so every rate read 100 %.
+
+    And every group the question asks for stays, the six-row one included:
+    the critic flags a tiny group, the recipe does not drop it.
+    """
+    rate = next(s for s in sections(spec_for(engine).recipes) if s.title.startswith("Rate of"))
+    code = re.findall(r"```python\n(.*?)```", rate.body, re.S)[0]
+
+    result = _run_recipe(engine, code, rate.title)
+
+    got = result if isinstance(result, pl.DataFrame) else pl.from_pandas(result)
+    want = (
+        _csv_typed_frame()
+        .group_by("category")
+        .agg(((pl.col("flag_column") == "Yes").mean() * 100).alias("want"))
+    )
+    both = want.join(got.select("category", "rate_pct"), on="category")
+    assert (both["want"] - both["rate_pct"]).abs().max() <= 0.05 + 1e-9, both
+    assert sorted(got["category"].to_list()) == sorted(want["category"].to_list()), "every group"

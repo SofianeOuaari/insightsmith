@@ -218,14 +218,18 @@ result = periods.assign(pct_change=lambda d: (d["total_measure"].pct_change() * 
 Questions like: churn rate by region; what percentage of customers in each segment defaulted; how does the readmission rate vary across departments; likelihood of recommending the service by channel.
 
 ```python
-grouped = df.groupby("category")["flag_column"]
-result = grouped.agg(
-    rate_pct=lambda s: round(s.astype(bool).mean() * 100, 1), n="size"
-).reset_index()
-result = result[result["n"] >= 30].sort_values("rate_pct", ascending=False)
+result = (
+    df.assign(
+        flag=(df["flag_column"] == "Yes")
+    )  # a Yes/No text column; a 0/1 or True/False column: df["flag_column"].astype(float)
+    .groupby("category")
+    .agg(rate_pct=("flag", lambda s: round(s.mean() * 100, 1)), n=("flag", "size"))
+    .reset_index()
+    .sort_values("rate_pct", ascending=False)
+)
 ```
 
-**Watch out.** A rate is a mean of a 0/1 column, not a count — counting the yes rows gives the volume, not the rate, and ranks big groups top every time. Carry `n`: a 100% rate over three rows is noise, which is why the small groups are filtered out rather than shown and explained away.
+**Watch out.** A rate is a mean of a 0/1 column, not a count — counting the yes rows gives the volume, not the rate, and ranks big groups top every time. A text flag turns every row True under `astype(bool)`: compare it with its yes value. Keep every group the question asks for and carry `n`, so a rate over three rows can be flagged rather than silently dropped.
 
 ## 17. Top N groups by an aggregate
 

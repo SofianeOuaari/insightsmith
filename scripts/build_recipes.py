@@ -39,6 +39,8 @@ class Recipe:
     pandas: str
     #: The mistake this shape invites. Omitted where there isn't one.
     trap: str = ""
+    #: The pandas book's trap, where the mistake differs by API. Empty means ``trap``.
+    pandas_trap: str = ""
     notes: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -182,11 +184,17 @@ RECIPES: Final[tuple[Recipe, ...]] = (
             "revenue by quarter",
         ),
         polars="""result = (
-    df.with_columns(pl.col("date_column").dt.truncate("1mo").alias("month"))
-      .group_by("month")
-      .agg(pl.col("measure").sum().alias("total_measure"))
-      .sort("month")
-)""",
+    df.with_columns(
+        # Text dates: parse them. If the card's dtype for the column is Date, drop `.str.to_date()`.
+        pl.col("date_column").str.to_date().dt.truncate("1mo").alias("month")
+    )
+    .group_by("month")
+    .agg(
+        pl.col("measure").sum().alias("total_measure")
+    )  # .mean() for an average, pl.len() for a count
+    .sort("month")
+)
+# Quarters instead of months: pl.col("date_column").str.to_date().dt.quarter().alias("quarter")""",
         pandas="""result = (
     df.assign(month=pd.to_datetime(df["date_column"]).dt.to_period("M").dt.to_timestamp())
       .groupby("month", as_index=False)["measure"].sum()
@@ -366,14 +374,17 @@ result = df[
             "change since the previous period",
         ),
         polars="""result = (
-    df.with_columns(pl.col("date_column").dt.truncate("1mo").alias("period"))
-      .group_by("period")
-      .agg(pl.col("measure").sum().alias("total_measure"))
-      .sort("period")
-      .with_columns(
-          (pl.col("total_measure").diff() / pl.col("total_measure").shift(1) * 100)
-          .round(1).alias("pct_change")
-      )
+    df.with_columns(
+        pl.col("date_column").str.to_date().dt.truncate("1mo").alias("period")
+    )  # drop .str.to_date() if already a Date
+    .group_by("period")
+    .agg(pl.col("measure").sum().alias("total_measure"))
+    .sort("period")
+    .with_columns(
+        (pl.col("total_measure").diff() / pl.col("total_measure").shift(1) * 100)
+        .round(1)
+        .alias("pct_change")
+    )
 )""",
         pandas="""periods = (
     df.assign(period=pd.to_datetime(df["date_column"]).dt.to_period("M").dt.to_timestamp())
@@ -399,24 +410,35 @@ result = periods.assign(pct_change=lambda d: (d["total_measure"].pct_change() * 
         ),
         polars="""result = (
     df.group_by("category")
-      .agg(
-          (pl.col("flag_column").cast(pl.Boolean).mean() * 100).round(1).alias("rate_pct"),
-          pl.len().alias("n"),
-      )
-      .filter(pl.col("n") >= 30)
-      .sort("rate_pct", descending=True)
+    .agg(
+        # A Yes/No text column: compare with the value the card shows. A 0/1 or true/false column: .cast(pl.Float64).mean()
+        ((pl.col("flag_column") == "Yes").mean() * 100).round(1).alias("rate_pct"),
+        pl.len().alias("n"),
+    )
+    .sort("rate_pct", descending=True)
+)""",  # noqa: E501 - the comment is one line in the book
+        pandas="""result = (
+    df.assign(
+        flag=(df["flag_column"] == "Yes")
+    )  # a Yes/No text column; a 0/1 or True/False column: df["flag_column"].astype(float)
+    .groupby("category")
+    .agg(rate_pct=("flag", lambda s: round(s.mean() * 100, 1)), n=("flag", "size"))
+    .reset_index()
+    .sort_values("rate_pct", ascending=False)
 )""",
-        pandas="""grouped = df.groupby("category")["flag_column"]
-result = (
-    grouped.agg(rate_pct=lambda s: round(s.astype(bool).mean() * 100, 1), n="size")
-           .reset_index()
-)
-result = result[result["n"] >= 30].sort_values("rate_pct", ascending=False)""",
         trap=(
             "A rate is a mean of a 0/1 column, not a count — counting the yes rows "
             "gives the volume, not the rate, and ranks big groups top every time. "
-            "Carry `n`: a 100% rate over three rows is noise, which is why the small "
-            "groups are filtered out rather than shown and explained away."
+            "A text flag cannot be cast to Boolean: compare it with its yes value. "
+            "Keep every group the question asks for and carry `n`, so a rate over "
+            "three rows can be flagged rather than silently dropped."
+        ),
+        pandas_trap=(
+            "A rate is a mean of a 0/1 column, not a count — counting the yes rows "
+            "gives the volume, not the rate, and ranks big groups top every time. "
+            "A text flag turns every row True under `astype(bool)`: compare it with "
+            "its yes value. Keep every group the question asks for and carry `n`, so "
+            "a rate over three rows can be flagged rather than silently dropped."
         ),
     ),
     Recipe(
@@ -667,8 +689,9 @@ def render(engine: str) -> str:
         lines += [f"## {index}. {recipe.title}", ""]
         lines += ["Questions like: " + "; ".join(recipe.asks) + ".", ""]
         lines += ["```python", code, "```", ""]
-        if recipe.trap:
-            lines += [f"**Watch out.** {recipe.trap}", ""]
+        trap = recipe.pandas_trap if engine == "pandas" and recipe.pandas_trap else recipe.trap
+        if trap:
+            lines += [f"**Watch out.** {trap}", ""]
         for note in recipe.notes:
             lines += [note, ""]
     return "\n".join(lines).rstrip() + "\n"

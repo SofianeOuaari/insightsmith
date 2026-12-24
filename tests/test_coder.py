@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -262,7 +263,11 @@ def test_the_final_failure_is_one_readable_line_not_a_traceback(tmp_path: Path, 
     assert "\n" not in message
     assert "Traceback (most recent call last)" not in message
     assert "site-packages" not in message
-    assert "TypeError" in message, "the exception class must survive whatever follows it"
+    # FIXES T1: polars 1.x raises TypeError here and 2.2 InvalidOperationError.
+    # The behaviour is that *a* class survives, right after the location.
+    assert re.search(r"snippet\.py line \d+: [\w.]*(Error|Exception): ", message), (
+        "the exception class must survive whatever follows it"
+    )
     assert "snippet.py line" in message, "the reader still needs to know where"
 
 

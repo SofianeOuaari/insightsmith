@@ -813,3 +813,69 @@ def test_an_unknown_key_is_named_in_a_warning(tmp_path: Path, capsys, body: str,
     load_config(path, environ={})
 
     assert key in capsys.readouterr().err
+
+
+def _chat_answering(*statuses: int) -> tuple[OllamaProvider, list[int]]:
+    """A provider whose chat endpoint answers with these statuses, in order."""
+    sent: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "show" in str(request.url):
+            return httpx.Response(200, json=OLLAMA_SHOW_NO_TOOLS)
+        status = statuses[min(len(sent), len(statuses) - 1)]
+        sent.append(status)
+        if status != 200:
+            return httpx.Response(status, text="tool call parse error")
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": "ok"}}
+        )
+
+    return OllamaProvider(client=_transport(handler)), sent
+
+
+def test_one_server_error_is_retried(monkeypatch) -> None:
+    """# FIXES B12: a single HTTP 500 from Ollama ended a whole run."""
+    monkeypatch.setattr("insightsmith.llm.ollama._RETRY_DELAY", 0.0)
+    provider, sent = _chat_answering(500, 200)
+
+    completion = provider.chat("llama3.2:3b", [Message(role="user", content="go")])
+
+    assert completion.text == "ok"
+    assert sent == [500, 200]
+
+
+def test_a_second_server_error_is_not_retried_again(monkeypatch) -> None:
+    """# FIXES B12"""
+    monkeypatch.setattr("insightsmith.llm.ollama._RETRY_DELAY", 0.0)
+    provider, sent = _chat_answering(500, 500, 200)
+
+    with pytest.raises(ProviderError, match="500"):
+        provider.chat("llama3.2:3b", [Message(role="user", content="go")])
+    assert sent == [500, 500]
+
+
+def test_a_client_error_is_never_retried(monkeypatch) -> None:
+    """# FIXES B12: a 4xx is the request's fault and fails the same way twice."""
+    monkeypatch.setattr("insightsmith.llm.ollama._RETRY_DELAY", 0.0)
+    provider, sent = _chat_answering(404, 200)
+
+    with pytest.raises(ProviderError, match="404"):
+        provider.chat("llama3.2:3b", [Message(role="user", content="go")])
+    assert sent == [404]
+
+
+def test_a_timeout_is_never_retried(monkeypatch) -> None:
+    """# FIXES B12: a timeout has already spent minutes; a second wait doubles them."""
+    monkeypatch.setattr("insightsmith.llm.ollama._RETRY_DELAY", 0.0)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "show" in str(request.url):
+            return httpx.Response(200, json=OLLAMA_SHOW_NO_TOOLS)
+        calls.append("chat")
+        raise httpx.ReadTimeout("slow", request=request)
+
+    provider = OllamaProvider(client=_transport(handler))
+    with pytest.raises(ProviderError, match="no reply"):
+        provider.chat("llama3.2:3b", [Message(role="user", content="go")])
+    assert calls == ["chat"]

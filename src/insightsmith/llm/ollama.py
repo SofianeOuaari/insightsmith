@@ -9,6 +9,7 @@ options. Those are the whole reason to run locally, so they get a real client.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator, Sequence
 from typing import Any, Final
 
@@ -24,6 +25,12 @@ _DEFAULT_PORT: Final = 11434
 #: Generous by default: a cold 8B model partially offloaded to CPU is slow to
 #: first token, and a premature timeout looks like a hang to the caller.
 DEFAULT_TIMEOUT: Final = 300.0
+#: Seconds before the one retry of a chat that failed on the server's side. A
+#: 5xx can be transient (gpt-oss once got a 500 from a tool-call parse error
+#: inside Ollama, and it ended the run). A 4xx is the request's fault and fails
+#: the same way again, and a timeout has already spent minutes, so neither is
+#: retried.
+_RETRY_DELAY: Final = 1.0
 _DEFAULT_CONTEXT: Final = 4096
 #: Ollama defaults ``num_ctx`` to 2048 and silently *truncates from the front* of
 #: anything longer — which throws away the system prompt and the dataset card and
@@ -90,9 +97,25 @@ class OllamaProvider:
             self._client = httpx.Client(timeout=self.timeout)
         return self._client
 
-    def _request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        retry_server_error: bool = False,
+    ) -> Any:
+        response = self._send(method, path, payload)
+        if retry_server_error and response.status_code >= 500:
+            time.sleep(_RETRY_DELAY)
+            response = self._send(method, path, payload)
+        if response.status_code >= 400:
+            raise ProviderError(f"ollama: HTTP {response.status_code}: {response.text[:200]}")
+        return response.json()
+
+    def _send(self, method: str, path: str, payload: dict[str, Any] | None) -> httpx.Response:
         try:
-            response = self.client.request(method, f"{self.host}{path}", json=payload)
+            return self.client.request(method, f"{self.host}{path}", json=payload)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise ProviderError(
                 f"ollama: {self.host} is not reachable ({exc}). Is `ollama serve` running?"
@@ -108,9 +131,6 @@ class OllamaProvider:
             ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"ollama: request to {path} failed: {exc}") from exc
-        if response.status_code >= 400:
-            raise ProviderError(f"ollama: HTTP {response.status_code}: {response.text[:200]}")
-        return response.json()
 
     # -- native endpoints ------------------------------------------------ #
 
@@ -229,7 +249,7 @@ class OllamaProvider:
         )
         payload["options"] = options
 
-        body = self._request("POST", "/api/chat", payload)
+        body = self._request("POST", "/api/chat", payload, retry_server_error=True)
         message = (body or {}).get("message") or {}
         return Completion(
             text=str(message.get("content") or ""),

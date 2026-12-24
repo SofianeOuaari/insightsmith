@@ -185,19 +185,25 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         base_urls=dict(payload.get("base_urls") or {}),
         path=target if target.is_file() else None,
     )
-    _enforce_local_only(config)
+    _enforce_local_only(config, env)
     return config
 
 
-def _enforce_local_only(config: Config) -> None:
+def _enforce_local_only(config: Config, environ: Mapping[str, str]) -> None:
     """Hard-fail rather than quietly downgrading the guarantee."""
     if not config.budget.local_only:
         return
     # Imported here so config stays importable without the provider layer.
-    from insightsmith.llm.registry import is_local_model
+    from insightsmith.llm.registry import is_local_model, resolve_base_url
+
+    def where(model: str) -> str:
+        url = resolve_base_url(model.partition("/")[0], base_urls=config.base_urls, environ=environ)
+        return f"{model} at {url}" if url else model
 
     offenders = sorted(
-        f"{role} = {model}" for role, model in config.roles.items() if not is_local_model(model)
+        f"{role} = {where(model)}"
+        for role, model in config.roles.items()
+        if not is_local_model(model, base_urls=config.base_urls, environ=environ)
     )
     if offenders:
         raise ConfigError(

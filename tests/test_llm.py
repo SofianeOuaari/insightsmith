@@ -695,3 +695,60 @@ def test_local_only_at_the_top_level_is_honoured(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="local_only"):
         load_config(path, environ={})
+
+
+def test_local_only_checks_the_address_not_the_provider_name(tmp_path: Path) -> None:
+    """# FIXES P2: a "local" backend pointed at another host sends the data there."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[roles]\ncoder = "vllm/qwen3"\n\n[budget]\nlocal_only = true\n\n'
+        '[base_urls]\nvllm = "https://inference.example.com/v1"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, environ={})
+
+    assert "coder" in str(caught.value)
+    assert "https://inference.example.com/v1" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("roles", "base_urls", "environ"),
+    [
+        ('coder = "vllm/qwen3"', 'vllm = "http://127.0.0.1:8000/v1"', {}),
+        ('coder = "ollama/qwen3:8b"', 'ollama = "http://localhost:11434"', {}),
+        ('coder = "ollama/qwen3:8b"', "", {"OLLAMA_HOST": "0.0.0.0"}),  # noqa: S104 - client side
+        ('coder = "ollama/qwen3:8b"', "", {"OLLAMA_HOST": "[::1]:11434"}),
+    ],
+)
+def test_local_only_accepts_this_machine_by_any_of_its_names(
+    tmp_path: Path, roles: str, base_urls: str, environ: dict[str, str]
+) -> None:
+    """# FIXES P2: loopback, localhost and the unspecified address are this machine."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        f"[roles]\n{roles}\n\n[budget]\nlocal_only = true\n\n[base_urls]\n{base_urls}\n",
+        encoding="utf-8",
+    )
+    assert load_config(path, environ=environ).budget.local_only
+
+
+def test_local_only_refuses_ollama_on_another_host(tmp_path: Path) -> None:
+    """# FIXES P2: no DNS lookup; any name other than this machine's is remote."""
+    path = tmp_path / "config.toml"
+    path.write_text("[budget]\nlocal_only = true\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="gpu-box"):
+        load_config(path, environ={"OLLAMA_HOST": "gpu-box:11434"})
+
+
+def test_the_router_checks_the_address_too(tmp_path: Path, monkeypatch) -> None:
+    """# FIXES P2: the router's own local_only check resolves the address as well."""
+    path = tmp_path / "config.toml"
+    path.write_text('[roles]\nplanner = "ollama/qwen3:8b"\n', encoding="utf-8")
+    config = load_config(path, environ={})
+    config.budget.local_only = True
+    monkeypatch.setenv("OLLAMA_HOST", "gpu-box:11434")
+
+    with pytest.raises(ProviderError, match="gpu-box"):
+        Router(config=config).route("planner")

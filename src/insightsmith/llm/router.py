@@ -19,7 +19,12 @@ from typing import Any, Final
 from insightsmith.config import Config, load_config
 from insightsmith.errors import BudgetError, ProviderError
 from insightsmith.llm.base import Capabilities, Completion, Message, Provider
-from insightsmith.llm.registry import build_provider, is_local_model, split_model
+from insightsmith.llm.registry import (
+    build_provider,
+    is_local_model,
+    resolve_base_url,
+    split_model,
+)
 
 __all__ = ["MAX_JSON_RETRIES", "Route", "Router", "Strategy", "extract_json"]
 
@@ -90,9 +95,13 @@ class Router:
             raise ProviderError(
                 f"no model configured for role {role!r}; set roles.{role} in config.toml"
             )
-        if self.config.budget.local_only and not is_local_model(reference):
+        if self.config.budget.local_only and not is_local_model(
+            reference, base_urls=self.config.base_urls
+        ):
+            url = resolve_base_url(reference.partition("/")[0], base_urls=self.config.base_urls)
             raise ProviderError(
                 f"local_only is set but role {role!r} uses remote model {reference!r}"
+                + (f" at {url}" if url else "")
             )
 
         provider_name, model = split_model(reference)

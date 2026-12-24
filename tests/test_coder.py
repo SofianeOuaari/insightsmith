@@ -13,14 +13,17 @@ import pytest
 from insightsmith.agents.coder import (
     Attempt,
     CoderAgent,
+    _ask_prompt,
     _correction,
     _keep_snippet_frame,
+    _retry_prompt,
     _summarise,
     _tail,
     extract_code,
 )
 from insightsmith.config import load_config
 from insightsmith.critique import Verdict
+from insightsmith.engine import Engine
 from insightsmith.errors import ProviderError
 from insightsmith.execution.sandbox import Limits
 from insightsmith.io.sniff import sniff
@@ -755,3 +758,25 @@ def test_the_code_field_still_wins_when_it_holds_real_code() -> None:
     payload = {"code": "result = df.height", "explanation": "result = 999"}
 
     assert extract_code(payload) == "result = df.height"
+
+
+@pytest.mark.parametrize("engine", [Engine.PANDAS, Engine.FIREDUCKS])
+def test_pandas_mode_prompts_ask_for_pandas(engine: Engine) -> None:
+    """# FIXES R3: both prompts said "Polars" whatever the engine, against the pandas
+    system prompt, and gpt-oss wrote polars in pandas mode."""
+    ask = _ask_prompt("What is the total revenue by region?", engine)
+    retry = _retry_prompt("q", "result = 1", "KeyError: 'x'", engine=engine)
+
+    assert "pandas" in ask and "Polars" not in ask
+    assert "pandas" in retry and "Polars" not in retry
+    assert "groupby(...).agg(...)" in retry
+
+
+def test_polars_mode_prompts_are_unchanged() -> None:
+    """# FIXES R3"""
+    assert _ask_prompt("q", Engine.POLARS) == (
+        "Question: q\n\nWrite a Polars snippet that answers it, assigning to `result`."
+    )
+    assert _retry_prompt("q", "c", "e", engine=Engine.POLARS).endswith(
+        "Remember this is Polars: group_by, filter(pl.col(...)), select, with_columns."
+    )

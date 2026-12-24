@@ -316,7 +316,7 @@ class CoderAgent(Agent):
             ProviderError: if no attempt produced a usable answer.
         """
         history: list[Attempt] = []
-        prompt = self.reference_for(question) + context + _ask_prompt(question)
+        prompt = self.reference_for(question) + context + _ask_prompt(question, self.engine)
 
         for _ in range(max(1, attempts)):
             payload = self.ask(card, prompt, CODE_SCHEMA)
@@ -408,12 +408,31 @@ class CoderAgent(Agent):
         'groupby'`` — which is a far sharper query than the question was.
         """
         return self.reference_for(question, failure=_exception_lines(error)) + _retry_prompt(
-            question, code, error, _correction(error, card, self.engine)
+            question, code, error, _correction(error, card, self.engine), engine=self.engine
         )
 
 
-def _ask_prompt(question: str) -> str:
-    return f"Question: {question}\n\nWrite a Polars snippet that answers it, assigning to `result`."
+#: The reminder the retry ends with. The system prompt already names the API,
+#: and a retry that said "Polars" in pandas mode contradicted it.
+_REMINDERS: Final[dict[Engine, str]] = {
+    Engine.POLARS: "Remember this is Polars: group_by, filter(pl.col(...)), select, with_columns.",
+    Engine.PANDAS: (
+        "Remember this is pandas: groupby(...).agg(...), boolean masks like "
+        "df[df['a'] > 1], df[[...]], assign, reset_index()."
+    ),
+}
+_REMINDERS[Engine.FIREDUCKS] = _REMINDERS[Engine.PANDAS]
+
+
+def _api_name(engine: Engine) -> str:
+    return "Polars" if engine is Engine.POLARS else "pandas"
+
+
+def _ask_prompt(question: str, engine: Engine) -> str:
+    return (
+        f"Question: {question}\n\n"
+        f"Write a {_api_name(engine)} snippet that answers it, assigning to `result`."
+    )
 
 
 def extract_code(payload: dict[str, Any]) -> str:
@@ -868,7 +887,9 @@ def _frame_as_literal(error: str) -> str:
     )
 
 
-def _retry_prompt(question: str, code: str, error: str, correction: str = "") -> str:
+def _retry_prompt(
+    question: str, code: str, error: str, correction: str = "", *, engine: Engine
+) -> str:
     schema = f"\n--- what to use instead ---\n{correction}\n" if correction else ""
     return (
         f"Question: {question}\n\n"
@@ -877,5 +898,5 @@ def _retry_prompt(question: str, code: str, error: str, correction: str = "") ->
         f"--- failure ---\n{error}\n"
         f"{schema}\n"
         "Fix it. Reply with the corrected snippet, still assigning to `result`. "
-        "Remember this is Polars: group_by, filter(pl.col(...)), select, with_columns."
+        f"{_REMINDERS[engine]}"
     )

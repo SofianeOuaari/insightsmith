@@ -706,3 +706,14 @@ def test_ask_json_with_approve_prints_nothing_but_the_json(tmp_path: Path, monke
     # The runner echoes the typed answer into stdout, where a terminal would not.
     assert json.loads(result.stdout.replace("y\n", "", 1))["value"] == 295.0
     assert "Run this?" in result.stderr and "about to run" in result.stderr
+
+
+def test_a_count_of_eight_still_implies_ideas(tmp_path: Path, monkeypatch) -> None:
+    """# FIXES B9: -n 8 equalled the default, so it was taken as no request at all."""
+    client = _stub_ideas_provider(monkeypatch)
+    data = _ideas_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["look", str(data), "-n", "8", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert len(json.loads(result.stdout)["ideas"]) == 8

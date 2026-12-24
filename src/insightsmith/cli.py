@@ -77,14 +77,14 @@ def look(
         bool, typer.Option("--ideas", help="Ask a model for ranked analysis ideas.")
     ] = False,
     max_ideas: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--max-ideas",
             "-n",
             min=1,
-            help="How many ideas to ask for. Implies --ideas.",
+            help=f"How many ideas to ask for (default {MAX_IDEAS}). Implies --ideas.",
         ),
-    ] = MAX_IDEAS,
+    ] = None,
     show_card: Annotated[
         bool, typer.Option("--card", help="Print the dataset card a model would see.")
     ] = False,
@@ -105,13 +105,14 @@ def look(
         _fail(f"could not parse {path}{hint}: {_first_line(exc)}")
 
     # Asking for a count is asking for ideas; requiring both flags would only
-    # let --max-ideas be silently ignored.
-    wants_ideas = ideas or max_ideas != MAX_IDEAS
+    # let --max-ideas be silently ignored. None, not the default count, is what
+    # says no count was given: `-n 8` asks for eight.
+    wants_ideas = ideas or max_ideas is not None
     card = build_card(result, sample) if (wants_ideas or show_card) else None
     proposals: list[Idea] = []
     if wants_ideas and card is not None:
         try:
-            proposals = IdeationAgent(router=Router()).propose(card, limit=max_ideas)
+            proposals = IdeationAgent(router=Router()).propose(card, limit=max_ideas or MAX_IDEAS)
         except InsightsmithError as exc:
             _fail(exc)
 

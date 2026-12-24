@@ -47,6 +47,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.10", "3.11", "3.12", "3.13"]
+        # macOS runs only the oldest and newest Python. GitHub is short of
+        # macOS arm64 runners, and a job no runner takes is cancelled after
+        # about 15 minutes, failing the run without running a test. The two
+        # ends of the range still cover what macOS can break; Linux and Windows
+        # run every version.
+        exclude:
+          - os: macos-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.12"
     steps:
       - uses: actions/checkout@v4
 

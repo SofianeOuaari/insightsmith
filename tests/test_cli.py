@@ -663,3 +663,46 @@ def test_forge_writes_every_surface_but_pdf_by_default(samples: dict[str, Path])
     assert defaults["notebook"] is True
     assert defaults["pdf"] is False, "weasyprint needs pango and cairo; it cannot be the default"
     assert defaults["chart"] is True and defaults["critique"] is True
+
+
+def test_ask_json_with_a_chart_prints_nothing_but_the_json(tmp_path: Path, monkeypatch) -> None:
+    """# FIXES B8: the chart's status line went to stdout, ahead of the JSON."""
+    pytest.importorskip("matplotlib")
+    client = _stub_coder(monkeypatch, "result = df.sort('revenue')")
+    data = _ask_fixture(tmp_path, monkeypatch)
+    out = tmp_path / "figures"
+    result = runner.invoke(
+        app, ["ask", str(data), "revenue by region?", "--json", "--chart", "--out", str(out)]
+    )
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["artifacts"], result.stderr
+    assert "chart" in result.stderr
+
+
+def test_ask_json_on_a_first_run_prints_nothing_but_the_json(tmp_path: Path, monkeypatch) -> None:
+    """# FIXES B8: "created <config>" is a status line too."""
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(tmp_path / "fresh" / "config.toml"))
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["value"] == 295.0
+    assert "created" in result.stderr
+
+
+def test_ask_json_with_approve_prints_nothing_but_the_json(tmp_path: Path, monkeypatch) -> None:
+    """# FIXES B8: the code panel and the prompt go to stderr."""
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json", "--approve"], input="y\n")
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    # The runner echoes the typed answer into stdout, where a terminal would not.
+    assert json.loads(result.stdout.replace("y\n", "", 1))["value"] == 295.0
+    assert "Run this?" in result.stderr and "about to run" in result.stderr

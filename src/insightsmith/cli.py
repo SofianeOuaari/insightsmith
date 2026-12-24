@@ -7,6 +7,7 @@ import json
 import platform
 import shutil
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Final, NoReturn
 
@@ -217,15 +218,18 @@ def ask(
         hint = f" (read as {spec.format.value})" if spec is not None else ""
         _fail(f"could not parse {path}{hint}: {_first_line(exc)}")
 
+    # With --json, stdout carries the JSON and nothing else: every status line,
+    # panel and prompt goes to stderr so the output still parses.
+    status = errors if as_json else console
     card = build_card(result, sample)
     try:
-        chosen = engine or _configured().engine
+        chosen = engine or _configured(status).engine
         answer = CoderAgent(router=Router(), guide=guide, engine=chosen, recipes=recipes).answer(
             card,
             sample,
             question,
             approve=approve,
-            on_code=_confirm if approve else None,
+            on_code=partial(_confirm, out=status) if approve else None,
             critic=CriticAgent(router=Router()) if critique else None,
             profile=result,
         )
@@ -234,7 +238,7 @@ def ask(
 
     saved: list[str] = []
     if chart and answer.frame is not None:
-        saved = _draw(answer, card, out, dark=dark)
+        saved = _draw(answer, card, out, dark=dark, status=status)
     elif chart:
         errors.print("[yellow]nothing to chart: the answer is a single value[/]")
 
@@ -268,7 +272,15 @@ def ask(
     _render_answer(answer, show_code=show_code, narrative=story)
 
 
-def _draw(answer: Answer, card: Any, out: Path, *, dark: bool, both: bool = False) -> list[str]:
+def _draw(
+    answer: Answer,
+    card: Any,
+    out: Path,
+    *,
+    dark: bool,
+    both: bool = False,
+    status: Console = console,
+) -> list[str]:
     """Choose a chart, render both forms, and record where they came from.
 
     ``both`` also renders the opposite colour mode. A report is written once and
@@ -313,14 +325,14 @@ def _draw(answer: Answer, card: Any, out: Path, *, dark: bool, both: bool = Fals
         errors.print(f"[yellow]no chart drawn: {escape(str(exc))}[/]")
         return []
 
-    console.print(f"[green]chart[/] {spec.form.value} · saved {png.path} and {html.path.name}")
+    status.print(f"[green]chart[/] {spec.form.value} · saved {png.path} and {html.path.name}")
     return paths
 
 
-def _confirm(code: str) -> bool:
+def _confirm(code: str, *, out: Console = console) -> bool:
     """The human-in-the-loop layer from §7, shown before anything runs."""
-    console.print(Panel(escape(code), title="about to run", expand=False))
-    return typer.confirm("Run this?", default=False)
+    out.print(Panel(escape(code), title="about to run", expand=False))
+    return typer.confirm("Run this?", default=False, err=out is errors)
 
 
 def _render_answer(answer: Answer, *, show_code: bool, narrative: str = "") -> None:
@@ -697,7 +709,7 @@ def init(
     _report_reachable()
 
 
-def _configured() -> Config:
+def _configured(status: Console = console) -> Config:
     """Load configuration, writing a default file the first time there is none.
 
     The alternative was telling every new user where the file goes and leaving
@@ -710,7 +722,7 @@ def _configured() -> Config:
     except InsightsmithError:
         return load_config()
     if created:
-        console.print(f"[dim]created {path}[/]")
+        status.print(f"[dim]created {path}[/]")
     return load_config()
 
 

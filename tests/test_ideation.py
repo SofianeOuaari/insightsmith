@@ -307,3 +307,60 @@ def test_a_renamed_field_does_not_weaken_column_validation(card) -> None:
     payload = {"ideas": [{"name": "x", "fields": ["Fabricated Column"]}]}
 
     assert validate_ideas(payload, card) == []
+
+
+#: A real gpt-oss:20b reply, trimmed: columns under `columns_used`, or only in prose.
+_GPT_OSS_IDEAS = {
+    "ideas": [
+        {
+            "columns_used": ["product", "region", "segment", "revenue", "order_id"],
+            "title": "Revenue by Product, Region, and Segment",
+            "description": "Identify which product-region-segment combinations generate the most "
+            "revenue.",
+            "method": "groupby product, region, segment; aggregate sum(revenue)",
+        },
+        {
+            "title": "Churn drivers",
+            "description": "Logistic regression of churned on discount and shipping_days.",
+            "method": "fit LogisticRegression; report coefficients",
+        },
+    ]
+}
+
+
+@pytest.fixture
+def orders_card(tmp_path: Path):
+    path = tmp_path / "orders.csv"
+    path.write_text(
+        "order_id,product,region,segment,revenue,discount,shipping_days,churned\n"
+        "1,a,north,smb,10.0,0.1,3,false\n"
+        "2,b,south,ent,20.0,0.0,5,true\n"
+        "3,a,east,smb,15.0,0.2,2,false\n",
+        encoding="utf-8",
+    )
+    result, sample = profile_with_sample(sniff(path))
+    return build_card(result, sample)
+
+
+def test_ideas_name_their_columns_under_other_keys_too(orders_card) -> None:
+    """# FIXES B2: gpt-oss writes `columns_used`, or names the columns only in its text."""
+    ideas = validate_ideas(_GPT_OSS_IDEAS, orders_card)
+
+    assert len(ideas) == 2
+    assert ideas[0].columns == ["product", "region", "segment", "revenue", "order_id"]
+    assert ideas[1].columns == ["churned", "discount", "shipping_days"]
+
+
+def test_a_synonym_does_not_let_an_invented_column_through(orders_card) -> None:
+    """# FIXES B2: the unknown-column check applies whatever key the list came under."""
+    payload = {"ideas": [{"title": "Margin", "columns_used": ["revenue", "margin_pct"]}]}
+
+    assert validate_ideas(payload, orders_card) == []
+
+
+def test_ideas_that_never_say_their_columns_fail_with_that_reason(tmp_path: Path, card) -> None:
+    """# FIXES B2: "it asked for: nothing recognisable" named no problem at all."""
+    reply = json.dumps({"ideas": [{"title": "Something vague", "description": "look around"}]})
+
+    with pytest.raises(ProviderError, match="missing `columns`"):
+        _agent(tmp_path, reply).propose(card)

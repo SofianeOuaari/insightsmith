@@ -9,6 +9,7 @@ that invents ``customer_lifetime_value`` cannot smuggle it past a column list.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -123,13 +124,10 @@ class IdeationAgent(Agent):
             f"{', '.join(repr(c) for c in sorted(card.column_names()))}. "
             "Copy those names exactly."
         )
-        ideas = validate_ideas(self.ask(card, retry, IDEA_SCHEMA), card, limit=limit)
+        second = self.ask(card, retry, IDEA_SCHEMA)
+        ideas = validate_ideas(second, card, limit=limit)
         if not ideas:
-            raise ProviderError(
-                "the model proposed no usable ideas — every suggestion referenced columns "
-                f"that are not in the dataset (it asked for: "
-                f"{', '.join(invented) or 'nothing recognisable'})"
-            )
+            raise ProviderError(_why_no_ideas([payload, second], card))
         return ideas
 
 
@@ -153,7 +151,7 @@ def validate_ideas(
         if not question:
             continue
 
-        columns = [str(c) for c in _as_list(item.get("columns") or item.get("fields"))]
+        columns = _columns_of(item, known)
         # The check that earns its keep: an invented column disqualifies the idea.
         if not columns or any(column not in known for column in columns):
             continue
@@ -172,6 +170,65 @@ def validate_ideas(
         if len(out) >= limit:
             break
     return out
+
+
+#: Keys other models put the column list under: gpt-oss writes `columns_used`.
+_COLUMN_KEYS: Final = ("columns_used", "column_names", "variables", "features", "cols", "inputs")
+#: Where a model that gave no list at all still names the columns it means.
+_TEXT_KEYS: Final = (
+    "question",
+    "title",
+    "name",
+    "analysis",
+    "description",
+    "method",
+    "rationale",
+    "notes",
+)
+
+
+def _columns_of(item: dict[str, Any], known: set[str]) -> list[str]:
+    """The columns an idea uses, wherever the model put them.
+
+    The schema asks for ``columns``, and ``fields`` is read as its synonym; an
+    idea that has either is taken as written, even when the list is empty. One
+    that has neither has still said which columns it means: under another key
+    (gpt-oss writes ``columns_used``), or failing that, as card columns named as
+    whole words in its own text. Whatever the source, the caller's check for
+    invented columns applies unchanged.
+    """
+    if "columns" in item or "fields" in item:
+        return [str(c) for c in _as_list(item.get("columns") or item.get("fields"))]
+    for key in _COLUMN_KEYS:
+        listed = _as_list(item.get(key))
+        if listed:
+            return [str(c) for c in listed]
+    text = " ".join(str(item.get(key) or "") for key in _TEXT_KEYS)
+    return [c for c in sorted(known) if re.search(rf"(?<!\w){re.escape(c)}(?!\w)", text)]
+
+
+def _why_no_ideas(payloads: list[dict[str, Any] | list[Any]], card: DatasetCard) -> str:
+    """Name the actual problem: columns invented, or columns never named at all."""
+    known = card.column_names()
+    invented: list[str] = []
+    missing = 0
+    for payload in payloads:
+        for name in unknown_columns(payload, card):
+            if name not in invented:
+                invented.append(name)
+        missing += sum(
+            1
+            for item in _unwrap(payload)
+            if isinstance(item, dict) and not _columns_of(item, known)
+        )
+    reasons = []
+    if invented:
+        reasons.append(f"invented columns: {', '.join(invented)}, which are not in the dataset")
+    if missing:
+        reasons.append("missing `columns`: suggestions that never say which columns they use")
+    if not reasons:
+        reasons.append("nothing in the reply was recognisable as an idea")
+    return "the model proposed no usable ideas (" + "; ".join(reasons) + ")"
 
 
 def _field(item: dict[str, Any], *names: str) -> str:
@@ -200,8 +257,7 @@ def unknown_columns(payload: dict[str, Any] | list[Any], card: DatasetCard) -> l
     for item in _unwrap(payload):
         if not isinstance(item, dict):
             continue
-        for column in _as_list(item.get("columns")):
-            name = str(column)
+        for name in _columns_of(item, known):
             if name not in known and name not in seen:
                 seen.append(name)
     return seen

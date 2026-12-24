@@ -282,7 +282,8 @@ def test_ollama_states_the_context_it_needs() -> None:
     """
     provider, sent = _recording_ollama(OLLAMA_SHOW_TOOLS)
     provider.chat("qwen3:8b", [Message(role="user", content="hi")])
-    assert sent[0]["options"]["num_ctx"] == 2048
+    # FIXES R2: 8192 rather than 2048, the session's fixed size.
+    assert sent[0]["options"]["num_ctx"] == 8192
 
 
 def test_ollama_grows_the_context_to_fit_a_long_prompt() -> None:
@@ -923,3 +924,52 @@ def test_a_tool_call_that_never_comes_is_re_asked_in_json_mode_with_the_schema(
     assert fallback_options.get("tools") is None
     assert fallback_messages[0].role == "system"
     assert json.dumps(schema, indent=2) in fallback_messages[0].content
+
+
+def test_requests_of_different_sizes_keep_one_context() -> None:
+    """# FIXES R2: every change of num_ctx reloads the model, and reloads took
+    26-74 % of all model time."""
+    provider, sent = _recording_ollama(OLLAMA_SHOW_TOOLS)
+    provider.chat("qwen3:8b", [Message(role="user", content="hi")])
+    provider.chat("qwen3:8b", [Message(role="user", content="x" * 12_000)])
+
+    assert [request["options"]["num_ctx"] for request in sent] == [8192, 8192]
+
+
+def test_a_request_larger_than_the_fixed_context_still_gets_room() -> None:
+    """# FIXES R2"""
+    provider, sent = _recording_ollama(OLLAMA_SHOW_TOOLS)
+    provider.chat("qwen3:8b", [Message(role="user", content="x" * 30_000)])
+
+    assert sent[0]["options"]["num_ctx"] == 16_384
+
+
+def test_the_configured_context_is_used_and_capped_at_the_window(tmp_path: Path) -> None:
+    """# FIXES R2: [ollama] num_ctx sets the size, and no model is asked for more
+    than it has."""
+    path = tmp_path / "config.toml"
+    path.write_text('[roles]\nplanner = "ollama/qwen3:8b"\n\n[ollama]\nnum_ctx = 4096\n')
+    config = load_config(path, environ={})
+    assert config.ollama.num_ctx == 4096
+    assert Router(config=config).provider_for("ollama").num_ctx == 4096  # type: ignore[attr-defined]
+
+    small, sent = _recording_ollama(OLLAMA_SHOW_TOOLS)
+    small.num_ctx = 4096
+    small.chat("qwen3:8b", [Message(role="user", content="hi")])
+    large, sent_large = _recording_ollama(OLLAMA_SHOW_NO_TOOLS)
+    large.num_ctx = 65_536
+    large.chat("llama3:8b", [Message(role="user", content="hi")])
+
+    assert sent[0]["options"]["num_ctx"] == 4096
+    assert sent_large[0]["options"]["num_ctx"] == 8192  # llama's window
+
+
+def test_the_ollama_table_is_a_known_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# FIXES R2: B7 warns about unknown top-level keys, and [ollama] is now a real one."""
+    path = tmp_path / "config.toml"
+    path.write_text("[ollama]\nnum_ctx = 8192\n")
+    load_config(path, environ={})
+
+    assert "unknown" not in capsys.readouterr().err

@@ -15,6 +15,7 @@ from typing import Any, Final
 
 import httpx
 
+from insightsmith.config import DEFAULT_NUM_CTX
 from insightsmith.errors import ProviderError
 from insightsmith.llm.base import Capabilities, Chunk, Completion, Message, ToolCall, Usage
 
@@ -85,9 +86,12 @@ class OllamaProvider:
         *,
         client: httpx.Client | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        num_ctx: int = DEFAULT_NUM_CTX,
     ) -> None:
         self.host = host.rstrip("/")
         self.timeout = timeout
+        #: The context every request gets unless it needs more (``[ollama] num_ctx``).
+        self.num_ctx = num_ctx
         self._client = client
         self._shown: dict[str, dict[str, Any]] = {}
 
@@ -190,8 +194,10 @@ class OllamaProvider:
     def context_for(self, model: str, messages: Sequence[Message], extra: int = 0) -> int:
         """The ``num_ctx`` this request needs, capped by what the model has.
 
-        Sized to the prompt rather than to the model's maximum: a 128k model
-        asked a short question should not allocate a 128k KV cache.
+        At least ``self.num_ctx``, so requests of different sizes ask for the
+        same context and Ollama does not reload the model between them. A prompt
+        that needs more gets the next power of two, never the model's maximum: a
+        128k model asked a short question should not allocate a 128k KV cache.
         """
         chars = sum(len(message.content) for message in messages) + extra
         needed = int(chars / _CHARS_PER_TOKEN) + _CONTEXT_HEADROOM
@@ -199,7 +205,7 @@ class OllamaProvider:
         size = _CONTEXT_FLOOR
         while size < needed and size < window:
             size *= 2
-        return min(size, window)
+        return min(max(size, self.num_ctx), window)
 
     def thinks(self, model: str) -> bool:
         """Whether the model emits a separate reasoning stream."""

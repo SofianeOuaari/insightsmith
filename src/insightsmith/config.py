@@ -25,8 +25,10 @@ else:  # pragma: no cover - trivial version shim
 
 __all__ = [
     "DEFAULT_CONFIG_PATH",
+    "DEFAULT_NUM_CTX",
     "Budget",
     "Config",
+    "OllamaSettings",
     "config_path",
     "ensure_config",
     "load_config",
@@ -40,8 +42,15 @@ ROLES: Final = ("planner", "coder", "critic", "cheap", "vision", "reasoner", "em
 #: ``cheap``; these load as those, with a warning.
 _ROLE_ALIASES: Final = {"ideation": "planner", "narrator": "cheap"}
 #: Keys the loader reads. Anything else is a typo or a key in the wrong table.
-_TOP_LEVEL_KEYS: Final = frozenset({"engine", "local_only", "roles", "budget", "base_urls"})
+_TOP_LEVEL_KEYS: Final = frozenset(
+    {"engine", "local_only", "roles", "budget", "base_urls", "ollama"}
+)
 _BUDGET_KEYS: Final = frozenset({"max_usd_per_session", "local_only", "engine"})
+
+#: The ``num_ctx`` every Ollama request asks for unless it needs more. Ollama
+#: reloads the model whenever ``num_ctx`` changes, and sizing each request to its
+#: prompt spent 26-74 % of all model time on reloads.
+DEFAULT_NUM_CTX: Final = 8192
 
 _DEFAULT_ROLES: Final[dict[str, str]] = {
     "planner": "ollama/qwen3:8b",
@@ -59,6 +68,11 @@ class Budget:
 
 
 @dataclass(slots=True)
+class OllamaSettings:
+    num_ctx: int = DEFAULT_NUM_CTX
+
+
+@dataclass(slots=True)
 class Config:
     roles: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_ROLES))
     budget: Budget = field(default_factory=Budget)
@@ -66,6 +80,7 @@ class Config:
     engine: Engine = Engine.POLARS
     #: Extra or overriding base URLs for OpenAI-compatible backends.
     base_urls: dict[str, str] = field(default_factory=dict)
+    ollama: OllamaSettings = field(default_factory=OllamaSettings)
     path: Path | None = None
 
     def model_for(self, role: str) -> str | None:
@@ -99,6 +114,13 @@ max_usd_per_session = 0.50
 # hard failure, not a warning: configuration will not load if a role points at a
 # remote model.
 local_only = false
+
+[ollama]
+# The context every request asks Ollama for. Ollama reloads the model whenever
+# it changes, so it stays fixed; a request that needs more still gets more. A
+# lower value saves memory on small machines: at 8192 tokens qwen3:8b's KV cache
+# is about 1.2 GB.
+# num_ctx = 8192
 """
 
 
@@ -214,11 +236,16 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         known = ", ".join(sorted(member.value for member in Engine))
         raise ConfigError(f"engine must be one of {known}, got {raw_engine!r}") from exc
 
+    num_ctx = (payload.get("ollama") or {}).get("num_ctx", DEFAULT_NUM_CTX)
+    if isinstance(num_ctx, bool) or not isinstance(num_ctx, int) or num_ctx <= 0:
+        raise ConfigError(f"{target}: ollama.num_ctx must be a positive whole number")
+
     config = Config(
         roles=roles,
         budget=budget,
         engine=engine,
         base_urls=dict(payload.get("base_urls") or {}),
+        ollama=OllamaSettings(num_ctx=num_ctx),
         path=target if target.is_file() else None,
     )
     _enforce_local_only(config, env)

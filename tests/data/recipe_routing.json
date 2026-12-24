@@ -1,0 +1,531 @@
+[
+ {
+  "id": "Q01",
+  "q": "How many orders are there in total?",
+  "accept": [
+   24
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q02",
+  "q": "What is the total revenue by region?",
+  "accept": [
+   1
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q03",
+  "q": "Which region has the highest total revenue?",
+  "accept": [
+   1,
+   17,
+   25
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q04",
+  "q": "What is the average discount for each segment?",
+  "accept": [
+   2
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q05",
+  "q": "What is the median unit price?",
+  "accept": [
+   24
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q06",
+  "q": "How many distinct customers are there?",
+  "accept": [
+   24,
+   9
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q07",
+  "q": "What was the total revenue in each month of 2025?",
+  "accept": [
+   7
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q08",
+  "q": "Which product has the highest average quantity per order?",
+  "accept": [
+   17,
+   25
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q09",
+  "q": "What is the churn rate for each segment?",
+  "accept": [
+   16
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q10",
+  "q": "What is the correlation between discount and quantity?",
+  "accept": [
+   5
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q11",
+  "q": "What are the top 3 products by total revenue?",
+  "accept": [
+   17
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q12",
+  "q": "What percentage of satisfaction scores are missing?",
+  "accept": [
+   12,
+   27
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q13",
+  "q": "What is the average satisfaction score for churned versus non-churned customers?",
+  "accept": [
+   8,
+   2
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q14",
+  "q": "Which region had the largest percentage growth in revenue from Q3 to Q4 2025?",
+  "accept": [
+   28,
+   15
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q15",
+  "q": "Is there a statistically significant difference in satisfaction between churned and retained customers? Report the t statistic and p-value.",
+  "accept": [
+   23
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q16",
+  "q": "How many orders had a discount greater than 20%?",
+  "accept": [
+   10,
+   27
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q17",
+  "q": "For orders with a quantity of at least 10, what is the average revenue per order in each segment?",
+  "accept": [
+   10
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q18",
+  "q": "Which customer_id has the highest total revenue?",
+  "accept": [
+   25,
+   17,
+   1
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q19",
+  "q": "What are the mean and the median revenue per order?",
+  "accept": [
+   26,
+   19,
+   24
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "Q20",
+  "q": "How many orders came from each city?",
+  "accept": [
+   6
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "T1",
+  "q": "What is the average revenue per order by region?",
+  "accept": [
+   2
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "T2",
+  "q": "What is the correlation between marketing_touches and shipping_days?",
+  "accept": [
+   5
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "T3",
+  "q": "What is the average satisfaction score by segment?",
+  "accept": [
+   2
+  ],
+  "set": "benchmark"
+ },
+ {
+  "id": "h000",
+  "q": "What is the total revenue by segment?",
+  "accept": [
+   1
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h001",
+  "q": "What is the total revenue by product?",
+  "accept": [
+   1
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h002",
+  "q": "How many orders came from each region?",
+  "accept": [
+   6
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h003",
+  "q": "How many orders were placed for each product?",
+  "accept": [
+   6
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h004",
+  "q": "What is the average quantity per order in each region?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h005",
+  "q": "What is the average discount in each region?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h006",
+  "q": "What is the average discount for each product?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h007",
+  "q": "What is the churn rate in each region?",
+  "accept": [
+   16
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h008",
+  "q": "What is the churn rate for each product?",
+  "accept": [
+   16
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h009",
+  "q": "What is the average satisfaction score in each region?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h010",
+  "q": "What is the average satisfaction score for each product?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h011",
+  "q": "What is the average shipping time in days for each region?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h012",
+  "q": "What is the average number of marketing touches per segment?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h013",
+  "q": "Which 5 cities have the highest total revenue?",
+  "accept": [
+   17
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h014",
+  "q": "Who are the top 5 customers by total revenue?",
+  "accept": [
+   17
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h015",
+  "q": "Which 3 products have the lowest total revenue?",
+  "accept": [
+   17
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h016",
+  "q": "How many orders were placed in each month of 2025?",
+  "accept": [
+   7,
+   6
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h017",
+  "q": "What was the average revenue per order in each month of 2025?",
+  "accept": [
+   7
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h018",
+  "q": "What was the total revenue in each quarter of 2025?",
+  "accept": [
+   7
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h019",
+  "q": "What was the average discount in each quarter of 2025?",
+  "accept": [
+   7
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h020",
+  "q": "What was the total quantity sold in each month of 2025?",
+  "accept": [
+   7
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h021",
+  "q": "What is the total revenue for each region and segment?",
+  "accept": [
+   20,
+   14
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h022",
+  "q": "What is the average satisfaction by segment for churned and retained customers?",
+  "accept": [
+   20,
+   8
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h023",
+  "q": "What is the median revenue per order in each segment?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h024",
+  "q": "What is the largest discount given in each region?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h025",
+  "q": "What is the average unit price of each product?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h026",
+  "q": "What is the total revenue in each city?",
+  "accept": [
+   1
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h027",
+  "q": "What is the average shipping time in days for each product?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h028",
+  "q": "What share of orders in each segment had any discount?",
+  "accept": [
+   16,
+   27
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h029",
+  "q": "For orders with a discount above 20%, what is the average revenue in each region?",
+  "accept": [
+   10
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h030",
+  "q": "How many distinct customers are there in each region?",
+  "accept": [
+   9
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h031",
+  "q": "What was the total revenue of the East region in each month of 2025?",
+  "accept": [
+   10,
+   7
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h032",
+  "q": "How many orders did each segment place in each quarter?",
+  "accept": [
+   20,
+   14,
+   7
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h033",
+  "q": "What is the average quantity per order for each segment?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h034",
+  "q": "What was the total revenue in the first and the second half of 2025?",
+  "accept": [
+   7,
+   15,
+   8
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h035",
+  "q": "What is the average satisfaction for customers with at least 5 marketing touches versus fewer?",
+  "accept": [
+   8,
+   18
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h036",
+  "q": "What are the mean and the median revenue per order in each region?",
+  "accept": [
+   2,
+   19
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h037",
+  "q": "What are the minimum, mean and maximum discount in each segment?",
+  "accept": [
+   2,
+   19
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h038",
+  "q": "What is the total revenue for each product in the North region?",
+  "accept": [
+   10,
+   1
+  ],
+  "set": "heldout"
+ },
+ {
+  "id": "h039",
+  "q": "What is the average revenue per order for each product?",
+  "accept": [
+   2
+  ],
+  "set": "heldout"
+ }
+]

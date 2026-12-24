@@ -91,11 +91,17 @@ Questions like: monthly revenue trend; how have sales changed over the year; rev
 
 ```python
 result = (
-    df.with_columns(pl.col("date_column").dt.truncate("1mo").alias("month"))
+    df.with_columns(
+        # Text dates: parse them. If the card's dtype for the column is Date, drop `.str.to_date()`.
+        pl.col("date_column").str.to_date().dt.truncate("1mo").alias("month")
+    )
     .group_by("month")
-    .agg(pl.col("measure").sum().alias("total_measure"))
+    .agg(
+        pl.col("measure").sum().alias("total_measure")
+    )  # .mean() for an average, pl.len() for a count
     .sort("month")
 )
+# Quarters instead of months: pl.col("date_column").str.to_date().dt.quarter().alias("quarter")
 ```
 
 **Watch out.** Sort by the time column, not by the measure. A trend drawn in group order is a scribble. If the dates are text, parse them first.
@@ -210,7 +216,9 @@ Questions like: year over year growth; how did this quarter compare with last; c
 
 ```python
 result = (
-    df.with_columns(pl.col("date_column").dt.truncate("1mo").alias("period"))
+    df.with_columns(
+        pl.col("date_column").str.to_date().dt.truncate("1mo").alias("period")
+    )  # drop .str.to_date() if already a Date
     .group_by("period")
     .agg(pl.col("measure").sum().alias("total_measure"))
     .sort("period")
@@ -232,15 +240,15 @@ Questions like: churn rate by region; what percentage of customers in each segme
 result = (
     df.group_by("category")
     .agg(
-        (pl.col("flag_column").cast(pl.Boolean).mean() * 100).round(1).alias("rate_pct"),
+        # A Yes/No text column: compare with the value the card shows. A 0/1 or true/false column: .cast(pl.Float64).mean()
+        ((pl.col("flag_column") == "Yes").mean() * 100).round(1).alias("rate_pct"),
         pl.len().alias("n"),
     )
-    .filter(pl.col("n") >= 30)
     .sort("rate_pct", descending=True)
 )
 ```
 
-**Watch out.** A rate is a mean of a 0/1 column, not a count — counting the yes rows gives the volume, not the rate, and ranks big groups top every time. Carry `n`: a 100% rate over three rows is noise, which is why the small groups are filtered out rather than shown and explained away.
+**Watch out.** A rate is a mean of a 0/1 column, not a count — counting the yes rows gives the volume, not the rate, and ranks big groups top every time. A text flag cannot be cast to Boolean: compare it with its yes value. Keep every group the question asks for and carry `n`, so a rate over three rows can be flagged rather than silently dropped.
 
 ## 17. Top N groups by an aggregate
 

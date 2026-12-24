@@ -7,10 +7,13 @@ different kind of help and the one a model short of composition needs.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from insightsmith.agents.coder import RECIPE_BUDGET, CoderAgent
 from insightsmith.engine import Engine, spec_for
+from insightsmith.execution.gate import check
 from insightsmith.knowledge import retrieve, sections
 from insightsmith.llm.router import Router
 
@@ -175,3 +178,18 @@ def test_the_recipe_stays_inside_its_budget() -> None:
     reference = agent.reference_for("total revenue by region")
 
     assert len(reference.encode("utf-8")) <= RECIPE_BUDGET + 200
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+def test_every_recipe_snippet_passes_the_gate(engine: Engine) -> None:
+    """# FIXES S2: a gate rule that refuses a recipe would refuse the model copying it."""
+    snippets = [
+        (section.title, code)
+        for section in sections(spec_for(engine).recipes)
+        for code in re.findall(r"```python\n(.*?)```", section.body, re.S)
+    ]
+    assert len(snippets) >= 20
+
+    for title, code in snippets:
+        verdict = check(code)
+        assert verdict.allowed, f"{title}: {verdict.reasons}"

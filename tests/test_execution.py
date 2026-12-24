@@ -72,6 +72,31 @@ def test_the_gate_refuses(label: str, source: str) -> None:
     assert verdict.reasons
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import dataclasses; result = dataclasses.inspect.os.getpid()",
+        'import typing; result = typing.sys.modules["os"]',
+        "f = __import__",
+        "x = eval",
+        "del open",
+        "from random import _os",
+    ],
+)
+def test_the_gate_refuses_banned_names_anywhere(source: str) -> None:
+    """# FIXES S2: a banned builtin in any position, `_` from-imports, module attributes."""
+    verdict = check(source)
+    assert not verdict.allowed, f"{source!r} was allowed through"
+
+
+def test_a_column_spelt_like_a_module_is_pointed_at_brackets() -> None:
+    """# FIXES S2: `df.code` is refused now, so the refusal says what to write instead."""
+    verdict = check("result = df.code.sum()")
+
+    assert not verdict.allowed
+    assert any('df["code"]' in reason for reason in verdict.reasons), verdict.reasons
+
+
 def test_syntax_errors_are_refused_not_raised() -> None:
     verdict = check("this is not python (((")
     assert not verdict.allowed

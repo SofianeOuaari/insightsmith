@@ -23,12 +23,10 @@ from insightsmith.agents.coder import Answer, CoderAgent
 from insightsmith.agents.critic import CriticAgent
 from insightsmith.agents.ideation import MAX_IDEAS, Idea, IdeationAgent
 from insightsmith.agents.narrator import NarratorAgent, readable
-from insightsmith.agents.viz import VizAgent
 from insightsmith.config import DEFAULT_CONFIG_PATH, Config, ensure_config, load_config
 from insightsmith.critique import Critique
 from insightsmith.engine import Engine
 from insightsmith.errors import InsightsmithError
-from insightsmith.execution.artifacts import MAX_SLUG, ArtifactStore, slugify
 from insightsmith.hardware.accel import Accelerator, detect_accelerators, detect_installed_models
 from insightsmith.hardware.probe import SystemInfo, probe_system, run_command, stream_command
 from insightsmith.hardware.recommend import (
@@ -45,6 +43,7 @@ from insightsmith.profiling.card import build_card
 from insightsmith.profiling.quality import Severity
 from insightsmith.report import Finding, Report, render_html, render_markdown, render_notebook
 from insightsmith.session import SessionState
+from insightsmith.viz.draw import draw
 
 app = typer.Typer(
     add_completion=False,
@@ -282,52 +281,8 @@ def _draw(
     both: bool = False,
     status: Console = console,
 ) -> list[str]:
-    """Choose a chart, render both forms, and record where they came from.
-
-    ``both`` also renders the opposite colour mode. A report is written once and
-    read later, on a machine whose dark-mode setting nobody knew at the time, so
-    a figure baked in one mode lands on a page in the other. Re-rendering costs
-    a second matplotlib pass against an LLM call that already dominates the run.
-    """
-    from insightsmith.viz.render import render_html, render_png
-
-    frame = answer.frame
-    if frame is None:  # pragma: no cover - guarded by the caller
-        return []
-    try:
-        spec = VizAgent(router=Router()).choose(frame, answer.question, card)
-    except (InsightsmithError, ValueError) as exc:
-        errors.print(f"[yellow]no chart drawn: {escape(str(exc))}[/]")
-        return []
-
-    mode = "dark" if dark else "light"
-    store = ArtifactStore(out)
-    meta = {
-        "title": spec.title or answer.question,
-        "question": answer.question,
-        "card_hash": card.hash if card is not None else "",
-        "code": answer.code,
-    }
-    stem = spec.title or answer.question
-    try:
-        png = store.write_bytes(f"{stem}.png", render_png(spec, frame, mode=mode), **meta)
-        html = store.write_text(f"{stem}.html", render_html(spec, frame, mode=mode), **meta)
-        paths = [str(png.path), str(html.path)]
-        if both:
-            other = "light" if dark else "dark"
-            # Budget for the suffix before the name is cut, or a long title
-            # loses the "-dark" and collides with the light file it names.
-            room = slugify(stem, limit=MAX_SLUG - len(other) - 1)
-            flipped = store.write_bytes(
-                f"{room}-{other}.png", render_png(spec, frame, mode=other), **meta
-            )
-            paths.append(str(flipped.path))
-    except (InsightsmithError, ValueError, OSError) as exc:
-        errors.print(f"[yellow]no chart drawn: {escape(str(exc))}[/]")
-        return []
-
-    status.print(f"[green]chart[/] {spec.form.value} · saved {png.path} and {html.path.name}")
-    return paths
+    """:func:`~insightsmith.viz.draw.draw`, saying problems on stderr."""
+    return draw(answer, card, out, dark=dark, both=both, status=status, warn=errors)
 
 
 def _confirm(code: str, *, out: Console = console) -> bool:

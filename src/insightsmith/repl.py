@@ -39,6 +39,7 @@ from insightsmith.engine import Engine
 from insightsmith.errors import InsightsmithError
 from insightsmith.llm.router import Router
 from insightsmith.session import SessionState, Turn
+from insightsmith.viz.draw import draw
 
 __all__ = ["COMMANDS", "run"]
 
@@ -47,6 +48,8 @@ __all__ = ["COMMANDS", "run"]
 PREVIEW_ROWS: Final = 12
 #: Where prompt_toolkit keeps the line history between sessions.
 HISTORY_FILE: Final = Path.home() / ".insightsmith" / "history"
+#: Where `/chart` saves figures: the folder `ask --chart` writes to by default.
+CHART_DIR: Final = Path("insightsmith-out")
 
 _VERDICT_STYLE: Final[dict[str, str]] = {
     Verdict.SOUND.value: "green",
@@ -200,6 +203,25 @@ def _answer(question: str, state: SessionState, *, console: Console, router: Rou
             narrative=story,
         )
     )
+    if state.charts:
+        _chart(answer, state, console=console, router=router)
+
+
+def _chart(answer: Answer, state: SessionState, *, console: Console, router: Router) -> None:
+    """Draw the answer the way `ask --chart` does, into the same folder."""
+    if answer.frame is None:
+        console.print("[dim]nothing to chart: the answer is a single value[/]")
+        return
+    with console.status("[dim]drawing...[/]", spinner="dots"):
+        draw(
+            answer,
+            state.card,
+            CHART_DIR,
+            dark=False,
+            status=console,
+            warn=console,
+            router=router,
+        )
 
 
 def _turn_panel(

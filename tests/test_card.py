@@ -294,3 +294,25 @@ def test_top_values_that_look_like_contact_data_are_redacted(tmp_path: Path) -> 
     contact = next(column for column in card.columns if column["name"] == "contact")
     assert contact.get("top") == "<redacted>"
     assert "<email>" in card.to_dict()["masked"]
+
+
+@pytest.mark.parametrize("date", ["2025-01-29", "2025-01-29 13:45:00", "29.01.2025"])
+def test_a_date_is_not_a_phone_number(date: str) -> None:
+    """# FIXES B3: every ISO date in the card's examples became `<phone>`."""
+    assert mask_text(date) == (date, set())
+    assert mask_value(date, column="order_date") == (date, set())
+
+
+def test_a_real_phone_number_is_still_masked() -> None:
+    """# FIXES B3"""
+    masked, kinds = mask_text("+49 30 1234567")
+    assert masked == "<phone>" and kinds == {"phone"}
+
+
+def test_numbers_and_dates_are_not_content_masked_but_names_still_win() -> None:
+    """# FIXES B3: a `phone` column stored as Int64 must not leak by being a number."""
+    import datetime
+
+    assert mask_value(datetime.date(2025, 1, 29)) == ("2025-01-29", set())
+    assert mask_value(datetime.datetime(2025, 1, 29, 13, 45)) == ("2025-01-29 13:45:00", set())
+    assert mask_value(4915112345678, column="phone")[0] == "<redacted>"

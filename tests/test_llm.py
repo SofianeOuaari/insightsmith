@@ -752,3 +752,64 @@ def test_the_router_checks_the_address_too(tmp_path: Path, monkeypatch) -> None:
 
     with pytest.raises(ProviderError, match="gpu-box"):
         Router(config=config).route("planner")
+
+
+@pytest.mark.parametrize(("alias", "role"), [("ideation", "planner"), ("narrator", "cheap")])
+def test_the_readme_s_old_role_names_still_load(
+    tmp_path: Path, capsys, alias: str, role: str
+) -> None:
+    """# FIXES B7: people copied `ideation` and `narrator` from the README."""
+    path = tmp_path / "config.toml"
+    path.write_text(f'[roles]\n{alias} = "ollama/tiny:1b"\n', encoding="utf-8")
+
+    config = load_config(path, environ={})
+
+    assert config.roles[role] == "ollama/tiny:1b"
+    assert alias not in config.roles
+    warning = capsys.readouterr().err
+    assert alias in warning and role in warning and "deprecated" in warning
+
+
+def test_an_unknown_role_is_an_error_that_lists_the_real_ones(tmp_path: Path) -> None:
+    """# FIXES B7: a misspelt role loaded and was never used."""
+    path = tmp_path / "config.toml"
+    path.write_text('[roles]\ncodr = "ollama/tiny:1b"\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="codr") as caught:
+        load_config(path, environ={})
+    assert "planner" in str(caught.value) and "coder" in str(caught.value)
+
+
+def test_uncommenting_the_template_s_engine_line_takes_effect(tmp_path: Path) -> None:
+    """# FIXES B7: the commented `engine` line sat inside [budget], where it was ignored."""
+    target = tmp_path / "config.toml"
+    ensure_config(target)
+    text = target.read_text(encoding="utf-8")
+    assert text.index("engine =") < text.index("\n[roles]\n")
+
+    target.write_text(text.replace('# engine = "polars"', 'engine = "pandas"'), encoding="utf-8")
+
+    assert load_config(target, environ={}).engine.value == "pandas"
+
+
+def test_engine_under_budget_is_used_with_a_warning(tmp_path: Path, capsys) -> None:
+    """# FIXES B7: honour what the user meant, and say where it belongs."""
+    path = tmp_path / "config.toml"
+    path.write_text('[budget]\nengine = "pandas"\n', encoding="utf-8")
+
+    assert load_config(path, environ={}).engine.value == "pandas"
+    assert "top level" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("body", "key"),
+    [("colour = 1\n", "colour"), ("[budget]\nmax_usd = 1.0\n", "max_usd")],
+)
+def test_an_unknown_key_is_named_in_a_warning(tmp_path: Path, capsys, body: str, key: str) -> None:
+    """# FIXES B7: a warning now, an error from 1.0.0."""
+    path = tmp_path / "config.toml"
+    path.write_text(body, encoding="utf-8")
+
+    load_config(path, environ={})
+
+    assert key in capsys.readouterr().err

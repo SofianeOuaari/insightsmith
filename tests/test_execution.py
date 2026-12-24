@@ -591,3 +591,19 @@ def test_a_multiindex_result_keeps_its_key_columns() -> None:
     assert outcome.ok, outcome.traceback
     assert outcome.frame is not None
     assert outcome.frame.columns == ["region", "product", "sales"]
+
+
+def test_every_thread_pool_is_capped_alike() -> None:
+    """# FIXES B5: OpenBLAS starts a thread per core, and RLIMIT_AS then fails the import."""
+    from insightsmith.execution.sandbox import _scrubbed_env
+
+    env = _scrubbed_env()
+    keys = (
+        "POLARS_MAX_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "NUMEXPR_MAX_THREADS",
+    )
+    assert {key: env.get(key) for key in keys} == dict.fromkeys(keys, env["POLARS_MAX_THREADS"])

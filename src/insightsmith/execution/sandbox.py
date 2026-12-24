@@ -486,6 +486,18 @@ def _spawn(work: Path, limits: Limits) -> tuple[subprocess.CompletedProcess[str]
     return completed, False
 
 
+#: One cap for every thread pool the child might start.
+_THREADS: Final = "4"
+_THREAD_VARIABLES: Final = (
+    "POLARS_MAX_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_MAX_THREADS",
+)
+
+
 def _scrubbed_env(work: Path | None = None) -> dict[str, str]:
     """A minimal environment: no credentials, no proxies, no PYTHON* settings."""
     keep = ["PATH", "LANG", "LC_ALL", "TMPDIR"]
@@ -505,9 +517,13 @@ def _scrubbed_env(work: Path | None = None) -> dict[str, str]:
         ]
     env = {name: os.environ[name] for name in keep if name in os.environ}
 
-    # Bound the thread pool explicitly. RLIMIT_NPROC cannot do it (see Limits),
-    # and an unbounded pool on a many-core box is its own denial of service.
-    env["POLARS_MAX_THREADS"] = "4"
+    # Bound every thread pool explicitly. RLIMIT_NPROC cannot do it (see Limits),
+    # and an unbounded pool on a many-core box is its own denial of service. The
+    # BLAS and OpenMP pools matter as much as polars': OpenBLAS starts one thread
+    # per core, and on a 128-core machine under RLIMIT_AS importing scipy.stats
+    # fails with "failed to map segment", or as a KeyboardInterrupt mid-import.
+    for variable in _THREAD_VARIABLES:
+        env[variable] = _THREADS
 
     # The parent already imported polars on this machine, so the CPU check has
     # passed. Re-running it here is not a second safety net: with a minimal

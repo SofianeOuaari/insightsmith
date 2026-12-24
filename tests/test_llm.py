@@ -667,3 +667,22 @@ def test_a_path_that_cannot_be_written_is_a_config_error(tmp_path: Path) -> None
 
     with pytest.raises(ConfigError, match="could not create"):
         ensure_config(blocked / "config.toml")
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("127.0.0.1:11434", "http://127.0.0.1:11434"),
+        ("0.0.0.0", "http://0.0.0.0:11434"),  # noqa: S104 - a client address, not a bind
+        ("localhost", "http://localhost:11434"),
+        ("https://h:443/", "https://h:443"),
+    ],
+)
+def test_ollama_host_is_read_the_way_ollama_reads_it(given: str, expected: str) -> None:
+    """# FIXES B6: Ollama accepts a host without a scheme or port; httpx does not."""
+    from_env = build_provider("ollama", environ={"OLLAMA_HOST": given})
+    from_config = build_provider("ollama", base_urls={"ollama": given}, environ={})
+
+    assert isinstance(from_env, OllamaProvider) and isinstance(from_config, OllamaProvider)
+    assert from_env.host == expected
+    assert from_config.host == expected

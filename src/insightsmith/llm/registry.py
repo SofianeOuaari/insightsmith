@@ -12,7 +12,7 @@ from typing import Final
 
 from insightsmith.errors import ProviderError
 from insightsmith.llm.base import Provider
-from insightsmith.llm.ollama import DEFAULT_HOST, OllamaProvider
+from insightsmith.llm.ollama import DEFAULT_HOST, OllamaProvider, normalise_host
 from insightsmith.llm.openai_compat import BACKENDS, LOCAL_BACKENDS, OpenAICompatProvider
 
 __all__ = ["build_provider", "is_local_model", "known_providers", "split_model"]
@@ -63,7 +63,8 @@ def build_provider(
     overrides = base_urls or {}
 
     if name == "ollama":
-        return OllamaProvider(host=overrides.get("ollama", env.get("OLLAMA_HOST", DEFAULT_HOST)))
+        host = overrides.get("ollama", env.get("OLLAMA_HOST", DEFAULT_HOST))
+        return OllamaProvider(host=normalise_host(host))
 
     known = BACKENDS.get(name)
     if known is None and name not in overrides:

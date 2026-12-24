@@ -17,9 +17,10 @@ import httpx
 from insightsmith.errors import ProviderError
 from insightsmith.llm.base import Capabilities, Chunk, Completion, Message, ToolCall, Usage
 
-__all__ = ["DEFAULT_HOST", "OllamaProvider"]
+__all__ = ["DEFAULT_HOST", "OllamaProvider", "normalise_host"]
 
 DEFAULT_HOST: Final = "http://localhost:11434"
+_DEFAULT_PORT: Final = 11434
 #: Generous by default: a cold 8B model partially offloaded to CPU is slow to
 #: first token, and a premature timeout looks like a hang to the caller.
 DEFAULT_TIMEOUT: Final = 300.0
@@ -38,6 +39,31 @@ _CONTEXT_HEADROOM: Final = 1024
 #: Changing ``num_ctx`` makes Ollama reload the model, so round to powers of two:
 #: a request settles onto one of a handful of sizes and stops thrashing.
 _CONTEXT_FLOOR: Final = 2048
+
+
+def normalise_host(value: str) -> str:
+    """An Ollama address read the way Ollama itself reads ``OLLAMA_HOST``.
+
+    Ollama accepts ``127.0.0.1:11434``, ``0.0.0.0`` and ``localhost``; httpx
+    refuses all three for want of a scheme. Without a scheme the address gets
+    ``http://`` and, if it has no port, Ollama's own. With a scheme it is left as
+    written, since Ollama then defaults to the scheme's port, as httpx does.
+    """
+    text = value.strip().rstrip("/")
+    if not text:
+        return DEFAULT_HOST
+    if "://" in text:
+        return text
+    hostport, slash, path = text.partition("/")
+    if hostport.startswith("["):
+        has_port = "]:" in hostport
+    elif hostport.count(":") > 1:  # a bare IPv6 address
+        hostport, has_port = f"[{hostport}]", False
+    else:
+        has_port = ":" in hostport
+    if not has_port:
+        hostport = f"{hostport}:{_DEFAULT_PORT}"
+    return f"http://{hostport}{slash}{path}"
 
 
 class OllamaProvider:

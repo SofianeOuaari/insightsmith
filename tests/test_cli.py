@@ -717,3 +717,13 @@ def test_a_count_of_eight_still_implies_ideas(tmp_path: Path, monkeypatch) -> No
 
     assert result.exit_code == 0, result.output
     assert len(json.loads(result.stdout)["ideas"]) == 8
+
+
+def test_an_empty_file_says_it_is_empty(samples: dict[str, Path]) -> None:
+    """# FIXES B13: the sniffer knew the file was empty, and look said only that the
+    format could not be determined."""
+    result = runner.invoke(app, ["look", str(samples["empty"])])
+
+    assert result.exit_code == 1
+    assert "file is empty" in result.stderr
+    assert "could not be determined" not in result.stderr

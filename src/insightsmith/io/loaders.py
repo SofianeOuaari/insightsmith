@@ -15,7 +15,7 @@ from typing import Final
 
 import polars as pl
 
-from insightsmith.errors import MissingDependencyError, UnsupportedFormatError
+from insightsmith.errors import InsightsmithError, MissingDependencyError, UnsupportedFormatError
 from insightsmith.io.sniff import Compression, Dialect, Format, SourceSpec
 
 __all__ = ["LOADABLE_FORMATS", "load"]
@@ -62,9 +62,15 @@ def load(spec: SourceSpec) -> pl.LazyFrame:
     """Load the source described by ``spec``.
 
     Raises:
+        InsightsmithError: if no format was detected; the sniffer's own reason
+            ("file is empty") is the message.
         UnsupportedFormatError: if the format is detected but not loadable yet.
         MissingDependencyError: if an optional extra is required and absent.
     """
+    if spec.format is Format.UNKNOWN and spec.warnings:
+        # The sniffer says why it gave up. "The format could not be determined"
+        # on an empty file sends the reader looking for a format problem.
+        raise InsightsmithError(f"{spec.path.name}: {'; '.join(spec.warnings)}")
     if spec.format not in LOADABLE_FORMATS:
         raise UnsupportedFormatError(spec.format.value, detail=_MILESTONES.get(spec.format))
     if spec.compression is Compression.ZSTD:

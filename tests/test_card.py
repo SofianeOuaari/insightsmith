@@ -278,3 +278,19 @@ def test_a_mostly_numeric_column_with_prose_in_it_is_not_flagged(tmp_path: Path)
     entries = {c["name"]: c for c in build_card(result, frame).columns}
 
     assert "numeric_text" not in entries["height"]
+
+
+def test_top_values_that_look_like_contact_data_are_redacted(tmp_path: Path) -> None:
+    """# FIXES P3: a harmless column name is no proof its values are harmless."""
+    path = tmp_path / "contacts.csv"
+    emails = ["ada@example.com", "alan@example.com", "grace@example.com"]
+    rows = "\n".join(f"{emails[i % 3]},{i}" for i in range(300))
+    path.write_text(f"contact,spend\n{rows}\n", encoding="utf-8")
+
+    card = _card(path)
+    body = card.to_json()
+
+    assert "@" not in body
+    contact = next(column for column in card.columns if column["name"] == "contact")
+    assert contact.get("top") == "<redacted>"
+    assert "<email>" in card.to_dict()["masked"]

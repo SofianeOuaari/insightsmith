@@ -14,7 +14,7 @@ import polars as pl
 import pytest
 
 from insightsmith.engine import Engine
-from insightsmith.execution.gate import ALLOWED_IMPORTS, check
+from insightsmith.execution.gate import ALLOWED_IMPORTS, Verdict, check
 from insightsmith.execution.sandbox import _MEMORY_CAP_SUPPORTED, Limits, run
 
 
@@ -366,3 +366,71 @@ def test_an_ordinary_typed_frame_keeps_its_types(frame: pl.DataFrame) -> None:
 
     assert outcome.frame is not None
     assert outcome.frame["rev"].dtype.is_numeric()
+
+
+# --------------------------------------------------------------------------- #
+# the runner's own namespace, with the static gate switched off
+# --------------------------------------------------------------------------- #
+
+#: Each of these reached the runner's globals, or a module the allowlist lets
+#: through, on 0.9.0. `gate=Verdict(True, [])` skips the static gate, so what is
+#: tested is the runtime layer on its own, as if a gate rule were missing.
+_RUNNER_ESCAPES = [
+    'result = sys.modules["os"].getpid()',
+    'result = pathlib.Path("/etc/hostname").read_text()',
+    'f = __import__; result = f("os").getcwd()',
+    "from random import _os",
+    "from warnings import sys",
+    "from dataclasses import inspect; result = inspect.os.getcwd()",
+]
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+@pytest.mark.parametrize("source", _RUNNER_ESCAPES)
+def test_the_runner_namespace_holds_only_what_the_prompt_promises(
+    frame: pl.DataFrame, source: str, engine: Engine
+) -> None:
+    """# FIXES S1: a fresh namespace, guarded builtins and a guarded import."""
+    if engine is Engine.PANDAS:
+        pytest.importorskip("pandas")
+        pytest.importorskip("pyarrow")
+    outcome = run(source, frame, gate=Verdict(True, []), engine=engine)
+
+    assert not outcome.ok, f"{source!r} ran and returned {outcome.value!r}"
+    assert "NameError" in outcome.traceback or "ImportError" in outcome.traceback, outcome.traceback
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import math\nresult = math.sqrt(4.0)", "import numpy as np\nresult = float(np.sqrt(4.0))"],
+)
+def test_the_runner_still_imports_what_an_analysis_needs(frame: pl.DataFrame, source: str) -> None:
+    """# FIXES S1: the guarded import refuses escapes, not the analysis stack."""
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.value == 2.0
+
+
+def test_scipy_still_imports_in_the_runner(frame: pl.DataFrame) -> None:
+    """# FIXES S1: a submodule of an allowed root is allowed."""
+    pytest.importorskip("scipy")
+    outcome = run(
+        "from scipy import stats\nresult = float(stats.norm.cdf(0.0))",
+        frame,
+        limits=Limits(timeout_seconds=60),
+        gate=Verdict(True, []),
+    )
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.value == 0.5
+
+
+def test_the_pandas_runner_still_hands_the_snippet_pd(frame: pl.DataFrame) -> None:
+    """# FIXES S1: the namespace keeps the alias the coder prompt promises."""
+    pytest.importorskip("pandas")
+    code = "result = int(pd.Series([1, 2, 3]).sum())"
+    outcome = run(code, frame, gate=check(code), engine=Engine.PANDAS)
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.value == 6

@@ -31,17 +31,66 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.engine import Engine
-from insightsmith.execution.gate import Verdict, check
+from insightsmith.execution.gate import ALLOWED_IMPORTS, BANNED_CALLS, Verdict, check
 
 __all__ = ["DEFAULT_LIMITS", "Limits", "SandboxResult", "run"]
 
 #: Whether a virtual-address-space cap can be applied without breaking imports.
 _MEMORY_CAP_SUPPORTED: Final = sys.platform.startswith("linux")
 
+#: What every runner puts in front of the snippet: builtins without the ones the
+#: gate refuses, and an ``import`` that applies the gate's allowlist at runtime.
+#: The gate reads source text, and an alias (``f = __import__``) or a module that
+#: carries ``os`` as a plain attribute (``from warnings import sys``) gets past a
+#: reading. The allowlist is formatted in from gate.py, so it stays the one place
+#: that says what may be imported.
+_GUARD: Final = """\
+import builtins as _builtins_module
+import types as _types
+
+_ALLOWED_IMPORTS = frozenset(@ALLOWED_IMPORTS@)
+_real_import = _builtins_module.__import__
+
+
+def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level != 0:
+        raise ImportError("sandbox: relative imports are not allowed")
+    if name.partition(".")[0] not in _ALLOWED_IMPORTS:
+        raise ImportError(f"sandbox: import of {name!r} is not allowed")
+    names = tuple(fromlist or ())
+    for item in names:
+        if str(item).startswith("_"):
+            raise ImportError(f"sandbox: importing {item!r} from {name!r} is not allowed")
+    module = _real_import(name, globals, locals, fromlist, level)
+    if "*" in names:
+        names = tuple(
+            getattr(module, "__all__", None) or [n for n in vars(module) if not n.startswith("_")]
+        )
+    # An allowed module can hold a disallowed one as a plain attribute.
+    for item in names:
+        value = getattr(module, str(item), None)
+        if isinstance(value, _types.ModuleType):
+            if value.__name__.partition(".")[0] not in _ALLOWED_IMPORTS:
+                raise ImportError(f"sandbox: {name}.{item} is not allowed")
+    return module
+
+
+_safe_builtins = {
+    _key: _value
+    for _key, _value in vars(_builtins_module).items()
+    if _key not in frozenset(@BANNED_CALLS@)
+}
+_safe_builtins["__import__"] = _guarded_import
+""".replace("@ALLOWED_IMPORTS@", repr(sorted(ALLOWED_IMPORTS))).replace(
+    "@BANNED_CALLS@", repr(sorted(BANNED_CALLS))
+)
+
 #: The child's whole program. Two versions rather than one with branches: the
 #: snippet has to meet exactly the library it was written for, and a runner that
 #: imports both would make a FireDucks failure look like a Polars one.
-_POLARS_RUNNER: Final = """\
+_POLARS_RUNNER: Final = (
+    _GUARD
+    + """\
 import json, sys, pathlib
 import polars as pl
 
@@ -52,7 +101,21 @@ fig = None
 
 try:
     _src = (_dir / "snippet.py").read_text(encoding="utf-8")
-    exec(compile(_src, "snippet.py", "exec"), globals())
+    # A fresh namespace holding what the coder's prompt promises and nothing
+    # else: the runner's own sys, pathlib and _dir stay out of the snippet's reach.
+    # __name__ is what 0.9.0 gave the snippet, and libraries that walk the stack
+    # (FireDucks looks for the user's frame by it) expect every module to have one.
+    _ns = {
+        "__builtins__": _safe_builtins,
+        "__name__": "__main__",
+        "df": df,
+        "pl": pl,
+        "result": None,
+        "fig": None,
+    }
+    exec(compile(_src, "snippet.py", "exec"), _ns)
+    result = _ns.get("result")
+    fig = _ns.get("fig")
     # A LazyFrame is a query plan, not an answer. Collecting it here rather than
     # rejecting it keeps the guide's lazy-first advice usable, and doing it
     # inside the try means a plan that fails to execute reports the real error.
@@ -83,8 +146,11 @@ else:
 
 (_dir / "result.json").write_text(json.dumps(out), encoding="utf-8")
 """
+)
 
-_FIREDUCKS_RUNNER: Final = """\
+_FIREDUCKS_RUNNER: Final = (
+    _GUARD
+    + """\
 import json, sys, pathlib
 import fireducks.pandas as pd
 
@@ -95,7 +161,18 @@ fig = None
 
 try:
     _src = (_dir / "snippet.py").read_text(encoding="utf-8")
-    exec(compile(_src, "snippet.py", "exec"), globals())
+    # See the Polars runner: what the prompt promises, and nothing of ours.
+    _ns = {
+        "__builtins__": _safe_builtins,
+        "__name__": "__main__",
+        "df": df,
+        "pd": pd,
+        "result": None,
+        "fig": None,
+    }
+    exec(compile(_src, "snippet.py", "exec"), _ns)
+    result = _ns.get("result")
+    fig = _ns.get("fig")
 except BaseException:
     import traceback
     (_dir / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
@@ -145,6 +222,7 @@ else:
 
 (_dir / "result.json").write_text(json.dumps(out), encoding="utf-8")
 """
+)
 
 #: pandas and FireDucks share a runner because they share an API. Only the
 #: import differs, and swapping it is what makes the two directly comparable:

@@ -3,6 +3,41 @@
 All notable changes to this project are documented here. This file is generated
 by [git-cliff](https://github.com/orhun/git-cliff) from the commit history.
 
+## [0.9.1] - 2026-12-24
+
+### Bug fixes
+
+- **sandbox**: Run snippets in a fresh namespace with guarded builtins
+- **gate**: Refuse banned names anywhere, private from-imports and module attributes
+- **gate**: Refuse file I/O through library functions
+- **sandbox**: Add a runtime audit hook to the runner
+- **llm**: Read OLLAMA_HOST without a scheme or port the way Ollama does
+- **config**: Honour local_only at the top level, and fix the README's config
+- **config**: Decide local_only by the address a provider uses, not its name
+- **profiling**: Mask the card's top values, and redact them when they hold contact data
+- **sandbox**: Evaluate a bare Polars expression against df
+- **ideation**: Read an idea's columns from other keys or its text
+- **profiling**: Stop the PII masker turning dates into <phone>
+- **sandbox**: Keep the key columns of a pandas result with a MultiIndex
+- **sandbox**: Cap BLAS and OpenMP threads alongside polars
+- **config**: Refuse unknown roles, and warn about keys that load but do nothing
+- **cli**: Keep ask --json output to the JSON alone
+- **cli**: Make look -n 8 ask for ideas
+- **repl**: Draw the chart after each answer when /chart is on
+- **report**: Tell failed questions apart from ideas forge never tried
+- **llm**: Retry an Ollama chat once after a server error
+- **io**: Say a file is empty instead of that its format is unknown
+- **hardware**: Leave memory headroom and warn when a model will swap
+- **sandbox**: Let installed packages load their own native libraries
+
+### Documentation
+
+- **security**: Describe the namespace, guarded import, gate rules and audit hook
+
+### Testing
+
+- **coder**: Assert the exception class survives, whatever polars names it
+
 ## [0.9.0] - 2026-10-04
 
 ### Features
@@ -257,4 +292,3 @@ by [git-cliff](https://github.com/orhun/git-cliff) from the commit history.
 ### Testing
 
 - Close the sqlite fixture connection explicitly
-

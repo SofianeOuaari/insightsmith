@@ -491,3 +491,79 @@ def test_the_pandas_runner_still_hands_the_snippet_pd(frame: pl.DataFrame) -> No
 
     assert outcome.ok, outcome.traceback
     assert outcome.value == 6
+
+
+# --------------------------------------------------------------------------- #
+# the runtime audit hook, with the static gate switched off
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import dataclasses; dataclasses.inspect.os.system("true")',
+        'import dataclasses; result = dataclasses.inspect.os.listdir("/")',
+        'import dataclasses; result = dataclasses.inspect.os.open("/etc/hostname", 0)',
+    ],
+)
+def test_the_audit_hook_stops_what_gets_past_the_namespace(
+    frame: pl.DataFrame, source: str, engine: Engine
+) -> None:
+    """# FIXES S4: process, filesystem and open events outside the work dir."""
+    if engine is Engine.PANDAS:
+        pytest.importorskip("pandas")
+        pytest.importorskip("pyarrow")
+    outcome = run(source, frame, gate=Verdict(True, []), engine=engine)
+
+    assert not outcome.ok, f"{source!r} ran and returned {outcome.value!r}"
+    assert "sandbox:" in outcome.traceback and "is not allowed" in outcome.traceback, (
+        outcome.traceback
+    )
+
+
+def test_the_audit_hook_refuses_a_write_outside_the_work_dir(frame: pl.DataFrame, tmp_path) -> None:
+    """# FIXES S4: writes are allowed inside the work dir only."""
+    target = tmp_path / "outside.txt"
+    source = f"import dataclasses; dataclasses.inspect.os.open({str(target)!r}, 65)"
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert not outcome.ok
+    assert "sandbox: open is not allowed" in outcome.traceback, outcome.traceback
+    assert not target.exists()
+
+
+def test_the_audit_hook_still_lets_scipy_import_lazily(frame: pl.DataFrame) -> None:
+    """# FIXES S4: lazy imports read from sys.path, which stays readable."""
+    pytest.importorskip("scipy")
+    code = (
+        "from scipy import stats\n"
+        "result = float(stats.ttest_ind([1.0, 2.0, 3.0, 4.0], [2.0, 3.0, 4.0, 5.5]).pvalue)"
+    )
+    outcome = run(code, frame, limits=Limits(timeout_seconds=60), gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+    assert 0.0 < outcome.value < 1.0
+
+
+def test_parallel_scikit_learn_runs_on_threads_under_the_hook(frame: pl.DataFrame) -> None:
+    """# FIXES S4: processes are refused, so joblib is told to use threads."""
+    pytest.importorskip("sklearn")
+    code = (
+        "from sklearn.ensemble import RandomForestRegressor\n"
+        "X = df.select('rev').to_numpy()\n"
+        "m = RandomForestRegressor(n_estimators=4, n_jobs=-1, random_state=0)\n"
+        "result = float(m.fit(X, df['rev'].to_numpy()).score(X, df['rev'].to_numpy()))"
+    )
+    outcome = run(code, frame, limits=Limits(timeout_seconds=60), gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+
+
+def test_matplotlib_config_stays_out_of_the_home_directory(tmp_path) -> None:
+    """# FIXES S4: matplotlib reads ~/.config unless MPLCONFIGDIR says otherwise."""
+    from insightsmith.execution.sandbox import _scrubbed_env
+
+    env = _scrubbed_env(tmp_path)
+    assert "MPLCONFIGDIR" in env
+    assert not env["MPLCONFIGDIR"].startswith(str(__import__("pathlib").Path.home() / ".config"))

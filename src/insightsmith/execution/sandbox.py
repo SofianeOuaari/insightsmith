@@ -81,6 +81,91 @@ _safe_builtins = {
     if _key not in frozenset(@BANNED_CALLS@)
 }
 _safe_builtins["__import__"] = _guarded_import
+
+
+# The audit hook, installed right before the snippet runs and impossible to
+# remove once it is. Defence in depth for whatever gets past the gate and the
+# namespace at the Python level. Native code is invisible to it: polars does its
+# file I/O in Rust and numpy in C, which is why the gate refuses library I/O by
+# name. This layer stops accidents, not a determined attacker. Everything the
+# hook consults is local to it, so nothing at module level can be edited to
+# loosen it.
+def _install_audit_hook(work):
+    import os as _os
+    import sys as _sys
+
+    denied = frozenset(
+        {
+            # processes
+            "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork", "os.forkpty",
+            "subprocess.Popen", "pty.spawn",
+            # network
+            "socket.connect", "socket.bind", "socket.getaddrinfo", "socket.sendto",
+            "socket.sendmsg", "http.client.connect", "urllib.Request",
+            # native code
+            "ctypes.dlopen", "ctypes.dlsym", "ctypes.cdata",
+        }
+    )
+    # Filesystem events, by the positions of their path arguments.
+    filesystem = {
+        "os.remove": (0,), "os.rename": (0, 1), "os.rmdir": (0,), "os.mkdir": (0,),
+        "os.symlink": (0, 1), "os.link": (0, 1), "os.truncate": (0,), "os.chmod": (0,),
+        "os.chown": (0,), "os.chdir": (0,), "os.listdir": (0,), "os.scandir": (0,),
+        "shutil.rmtree": (0,), "shutil.copyfile": (0, 1), "shutil.move": (0, 1),
+        "glob.glob": (0,),
+    }
+    # Listing a directory reads it. The import system lists package directories
+    # on sys.path whenever a lazy import fills its cache (scipy does this all the
+    # time), so listings follow the read rule and the rest the write rule.
+    listings = frozenset({"os.listdir", "os.scandir", "glob.glob"})
+
+    realpath, normcase = _os.path.realpath, _os.path.normcase
+    fspath, fsdecode, sep = _os.fspath, _os.fsdecode, _os.sep
+    write_flags = _os.O_WRONLY | _os.O_RDWR | _os.O_APPEND | _os.O_CREAT | _os.O_TRUNC
+
+    def resolve(path):
+        # normcase: Windows paths compare without regard to case.
+        path = fspath(path)
+        return normcase(realpath(fsdecode(path) if isinstance(path, bytes) else path))
+
+    def roots(paths):
+        return tuple({resolve(path).rstrip(sep) + sep for path in paths if path})
+
+    # Lazy imports (scipy's, above all) read from sys.path after the hook is in.
+    writable = roots([work])
+    readable = roots([work, _sys.prefix, _sys.base_prefix, _sys.exec_prefix, *_sys.path])
+
+    def inside(path, allowed):
+        if path is None:  # os.listdir() with no argument lists the work dir
+            path = "."
+        if isinstance(path, int):
+            return False
+        try:
+            return (resolve(path) + sep).startswith(allowed)
+        except (TypeError, ValueError):
+            return False
+
+    def hook(event, args):
+        if event in denied:
+            raise PermissionError(f"sandbox: {event} is not allowed")
+        if event == "open":
+            path, mode, flags = (tuple(args) + (None, None, None))[:3]
+            if isinstance(path, int):  # an already open descriptor
+                return
+            writes = isinstance(mode, str) and any(c in mode for c in "wax+")
+            writes = writes or bool(isinstance(flags, int) and flags & write_flags)
+            if not inside(path, writable if writes else readable):
+                raise PermissionError(f"sandbox: {event} is not allowed")
+            return
+        positions = filesystem.get(event)
+        if positions is not None:
+            allowed = readable if event in listings else writable
+            for position in positions:
+                path = args[position] if position < len(args) else None
+                if not inside(path, allowed):
+                    raise PermissionError(f"sandbox: {event} is not allowed")
+
+    _sys.addaudithook(hook)
 """.replace("@ALLOWED_IMPORTS@", repr(sorted(ALLOWED_IMPORTS))).replace(
     "@BANNED_CALLS@", repr(sorted(BANNED_CALLS))
 )
@@ -113,6 +198,7 @@ try:
         "result": None,
         "fig": None,
     }
+    _install_audit_hook(_dir)
     exec(compile(_src, "snippet.py", "exec"), _ns)
     result = _ns.get("result")
     fig = _ns.get("fig")
@@ -170,6 +256,7 @@ try:
         "result": None,
         "fig": None,
     }
+    _install_audit_hook(_dir)
     exec(compile(_src, "snippet.py", "exec"), _ns)
     result = _ns.get("result")
     fig = _ns.get("fig")
@@ -382,7 +469,7 @@ def _spawn(work: Path, limits: Limits) -> tuple[subprocess.CompletedProcess[str]
             timeout=limits.timeout_seconds,
             check=False,
             cwd=work,
-            env=_scrubbed_env(),
+            env=_scrubbed_env(work),
             stdin=subprocess.DEVNULL,
             preexec_fn=_apply_limits(limits) if os.name == "posix" else None,
         )
@@ -391,7 +478,7 @@ def _spawn(work: Path, limits: Limits) -> tuple[subprocess.CompletedProcess[str]
     return completed, False
 
 
-def _scrubbed_env() -> dict[str, str]:
+def _scrubbed_env(work: Path | None = None) -> dict[str, str]:
     """A minimal environment: no credentials, no proxies, no PYTHON* settings."""
     keep = ["PATH", "LANG", "LC_ALL", "TMPDIR"]
     if os.name == "nt":
@@ -420,6 +507,18 @@ def _scrubbed_env() -> dict[str, str]:
     # "every flag missing" rather than "could not detect", raising
     # `unknown feature flag: 'sse3'` before the snippet runs.
     env["POLARS_SKIP_CPU_CHECK"] = "1"
+
+    # matplotlib reads ~/.config/matplotlib unless told otherwise, which is
+    # outside what the runner's audit hook lets the child read. A fresh work dir
+    # means a fresh font cache, but the hook keeps the scan to matplotlib's own
+    # fonts and the rebuild measured 0.08 s, so no cache is kept between runs.
+    if work is not None:
+        env["MPLCONFIGDIR"] = str(work)
+
+    # The runner's audit hook refuses to start processes, and joblib's process
+    # pool (n_jobs=-1 in scikit-learn) then fails with an error that names
+    # neither. Told up front, joblib runs the same work on threads.
+    env["JOBLIB_MULTIPROCESSING"] = "0"
     return env
 
 

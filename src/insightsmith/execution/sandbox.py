@@ -102,8 +102,8 @@ def _install_audit_hook(work):
             # network
             "socket.connect", "socket.bind", "socket.getaddrinfo", "socket.sendto",
             "socket.sendmsg", "http.client.connect", "urllib.Request",
-            # native code
-            "ctypes.dlopen", "ctypes.dlsym", "ctypes.cdata",
+            # native code (ctypes.dlopen is decided by path, below)
+            "ctypes.dlsym", "ctypes.cdata",
         }
     )
     # Filesystem events, by the positions of their path arguments.
@@ -134,6 +134,12 @@ def _install_audit_hook(work):
     # Lazy imports (scipy's, above all) read from sys.path after the hook is in.
     writable = roots([work])
     readable = roots([work, _sys.prefix, _sys.base_prefix, _sys.exec_prefix, *_sys.path])
+    # Packages load their own native libraries through ctypes: on Windows,
+    # scipy.special and scikit-learn do it when imported. A file inside the
+    # Python installation is code the user installed. A bare name is looked up
+    # on the system (libc, and its system()), and the work dir is the snippet's
+    # to write, so neither is loaded.
+    loadable = roots([_sys.prefix, _sys.base_prefix, _sys.exec_prefix, *_sys.path])
 
     def inside(path, allowed):
         if path is None:  # os.listdir() with no argument lists the work dir
@@ -148,6 +154,11 @@ def _install_audit_hook(work):
     def hook(event, args):
         if event in denied:
             raise PermissionError(f"sandbox: {event} is not allowed")
+        if event == "ctypes.dlopen":
+            name = args[0] if args else None
+            if name is None or not inside(name, loadable) or inside(name, writable):
+                raise PermissionError(f"sandbox: {event} is not allowed")
+            return
         if event == "open":
             path, mode, flags = (tuple(args) + (None, None, None))[:3]
             if isinstance(path, int):  # an already open descriptor

@@ -8,7 +8,9 @@ explicit about that), but accidents reach the same filesystem.
 
 from __future__ import annotations
 
+import os
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 
 import polars as pl
 import pytest
@@ -531,6 +533,61 @@ def test_the_audit_hook_refuses_a_write_outside_the_work_dir(frame: pl.DataFrame
     assert not outcome.ok
     assert "sandbox: open is not allowed" in outcome.traceback, outcome.traceback
     assert not target.exists()
+
+
+def _polars_native_library() -> str:
+    """The compiled library polars runs on: inside site-packages, and already
+    loaded in every runner, so loading it again does nothing."""
+    for name, module in sorted(sys.modules.items()):
+        path = getattr(module, "__file__", None) or ""
+        if "polars" in name and path.endswith(tuple(EXTENSION_SUFFIXES)):
+            return path
+    pytest.skip("polars has no compiled module on this install")
+
+
+def test_the_audit_hook_lets_an_installed_package_load_its_own_library(
+    frame: pl.DataFrame,
+) -> None:
+    """# FIXES S4: on Windows, scipy.special and scikit-learn load their bundled DLLs
+    through ctypes when imported, and refusing every load broke both."""
+    source = (
+        "import dataclasses\n"
+        "ctypes = dataclasses.inspect.sys.modules['ctypes']\n"
+        f"ctypes.CDLL({_polars_native_library()!r})\n"
+        "result = 1"
+    )
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+
+
+@pytest.mark.parametrize(
+    "library",
+    [
+        "'libc.so.6'",
+        "'kernel32'",
+        "os.path.abspath('planted.so')",
+        pytest.param(
+            "None", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX: the process itself")
+        ),
+    ],
+)
+def test_the_audit_hook_refuses_a_library_from_outside_the_installation(
+    frame: pl.DataFrame, library: str
+) -> None:
+    """# FIXES S4: a bare name is found on the system (libc, and its system()), and the
+    work dir is writable by the snippet, so a library there could have been planted."""
+    source = (
+        "import dataclasses\n"
+        "os = dataclasses.inspect.os\n"
+        "os.close(os.open('planted.so', os.O_CREAT | os.O_WRONLY))\n"
+        "ctypes = dataclasses.inspect.sys.modules['ctypes']\n"
+        f"ctypes.CDLL({library})\n"
+    )
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert not outcome.ok
+    assert "sandbox: ctypes.dlopen is not allowed" in outcome.traceback, outcome.traceback
 
 
 def test_the_audit_hook_still_lets_scipy_import_lazily(frame: pl.DataFrame) -> None:

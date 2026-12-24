@@ -119,8 +119,9 @@ def build_provider(
     *,
     base_urls: dict[str, str] | None = None,
     environ: dict[str, str] | None = None,
+    num_ctx: int | None = None,
 ) -> Provider:
-    """Construct a provider by name.
+    """Construct a provider by name. ``num_ctx`` is Ollama's ``[ollama] num_ctx``.
 
     Raises:
         ProviderError: for an unknown provider, or a remote one with no API key.
@@ -129,7 +130,10 @@ def build_provider(
     overrides = base_urls or {}
 
     if name == "ollama":
-        return OllamaProvider(host=resolve_base_url(name, base_urls=overrides, environ=env))
+        host = resolve_base_url(name, base_urls=overrides, environ=env)
+        if num_ctx is None:
+            return OllamaProvider(host=host)
+        return OllamaProvider(host=host, num_ctx=num_ctx)
 
     known = BACKENDS.get(name)
     if known is None and name not in overrides:

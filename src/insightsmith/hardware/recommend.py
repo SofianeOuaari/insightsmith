@@ -88,6 +88,9 @@ class Fit:
     n_gpu_layers: int | None = None
     tokens_per_second: float | None = None
     reason: str = ""
+    #: It fits the machine but not the memory free right now, so loading it
+    #: will swap until something else is closed.
+    tight: bool = False
 
 
 @dataclass(slots=True)
@@ -176,6 +179,9 @@ def fit_model(
     need = (weights + cache) * OVERHEAD
 
     device = _best_device(accelerators)
+    # System RAM keeps the same headroom a GPU does: the OS and everything else
+    # running need some of it too.
+    ram_budget = system.memory.total_gb * USABLE_SHARE
 
     if device is not None and device.memory_total_gb:
         budget = device.memory_total_gb * USABLE_SHARE
@@ -193,21 +199,24 @@ def fit_model(
         free = (device.memory_free_gb or device.memory_total_gb) * USABLE_SHARE
         layers = int(free / per_layer) if per_layer > 0 else 0
         layers = max(0, min(layers, model.n_layers))
-        if layers and need <= system.memory.total_gb:
-            return _finish(
-                weights,
-                cache,
-                need,
-                context,
-                Placement.PARTIAL,
-                device.name,
-                layers,
-                None,
-                f"{need:.1f} GB needed but only {budget:.1f} GB usable on the device; "
-                f"offload {layers}/{model.n_layers} layers and expect the rest to be slow",
+        if layers and need <= ram_budget:
+            return _tighten(
+                _finish(
+                    weights,
+                    cache,
+                    need,
+                    context,
+                    Placement.PARTIAL,
+                    device.name,
+                    layers,
+                    None,
+                    f"{need:.1f} GB needed but only {budget:.1f} GB usable on the device; "
+                    f"offload {layers}/{model.n_layers} layers and expect the rest to be slow",
+                ),
+                system,
             )
 
-    if need > system.memory.total_gb:
+    if need > ram_budget:
         return _finish(
             weights,
             cache,
@@ -217,20 +226,40 @@ def fit_model(
             device.name if device else "cpu",
             None,
             None,
-            f"{need:.1f} GB needed exceeds {system.memory.total_gb:.1f} GB of system memory",
+            f"{need:.1f} GB needed exceeds the {ram_budget:.1f} GB usable of "
+            f"{system.memory.total_gb:.1f} GB of system memory",
         )
 
-    return _finish(
-        weights,
-        cache,
-        need,
-        context,
-        Placement.CPU,
-        "cpu",
-        None,
-        None,
-        f"{need:.1f} GB fits in system memory; no usable accelerator found",
+    return _tighten(
+        _finish(
+            weights,
+            cache,
+            need,
+            context,
+            Placement.CPU,
+            "cpu",
+            None,
+            None,
+            f"{need:.1f} GB fits in system memory; no usable accelerator found",
+        ),
+        system,
     )
+
+
+def _tighten(fit: Fit, system: SystemInfo) -> Fit:
+    """Warn when a model fits the machine but not the memory free right now.
+
+    The placement stands: closing a browser frees the room. But a reader who
+    loads it as things are will swap, and on a small machine that can freeze it.
+    """
+    free = system.memory.available_gb
+    if fit.total_gb > free:
+        fit.tight = True
+        fit.reason += (
+            f"; only {free:.1f} GB free now; loading it will swap: "
+            "close programs or pick a smaller model"
+        )
+    return fit
 
 
 def recommend(
@@ -262,7 +291,8 @@ def recommend(
         runnable = [(m, f) for m, f in scored if f.placement is not Placement.EXCLUDED]
         if not runnable:
             continue
-        # Prefer the best placement, then the largest model that still fits.
+        # Prefer a model that loads without swapping, then the best placement,
+        # then the largest model that still fits.
         order = {
             Placement.GPU: 0,
             Placement.UNIFIED: 0,
@@ -270,7 +300,10 @@ def recommend(
             Placement.CPU: 2,
             Placement.EXCLUDED: 3,
         }
-        model, fit = min(runnable, key=lambda pair: (order[pair[1].placement], -pair[0].params_b))
+        model, fit = min(
+            runnable,
+            key=lambda pair: (pair[1].tight, order[pair[1].placement], -pair[0].params_b),
+        )
         out.append(Recommendation(role=role, model=model, fit=fit, installed=model.tag in have))
     return out
 

@@ -36,6 +36,7 @@ from insightsmith.hardware.probe import (
 )
 from insightsmith.hardware.recommend import (
     OVERHEAD,
+    Fit,
     Placement,
     fit_model,
     kv_cache_gb,
@@ -406,3 +407,57 @@ def test_a_model_excluded_from_a_role_explains_itself() -> None:
 
 def test_some_model_still_covers_the_coder_role() -> None:
     assert load_catalog().for_role("coder"), "no model can be recommended for coding"
+
+
+# --------------------------------------------------------------------------- #
+# system memory headroom
+# --------------------------------------------------------------------------- #
+
+
+def _ram(total_gb: float, available_gb: float) -> SystemInfo:
+    system = _system(total_gb)
+    system.memory = MemoryInfo(total_gb=total_gb, available_gb=available_gb)
+    return system
+
+
+def _qwen3_8b_on(system: SystemInfo) -> Fit:
+    catalog = load_catalog()
+    model = next(m for m in catalog.models if m.tag == "qwen3:8b")
+    return fit_model(model, catalog, system, [], context=8192)
+
+
+def test_a_model_that_fits_total_but_not_free_memory_is_tight() -> None:
+    """# FIXES H1: 6.7 GB on an 8 GB machine with 3 GB free was called a fit, and swapped."""
+    fit = _qwen3_8b_on(_ram(8.0, 3.0))
+
+    assert fit.placement is Placement.CPU
+    assert fit.tight
+    assert "only 3.0 GB free now; loading it will swap" in fit.reason
+    assert "close programs or pick a smaller model" in fit.reason
+
+
+def test_system_memory_keeps_the_same_headroom_as_a_gpu() -> None:
+    """# FIXES H1: GPUs got USABLE_SHARE of their memory, and system RAM all of it."""
+    assert _qwen3_8b_on(_ram(6.0, 3.0)).placement is Placement.EXCLUDED
+    # 6.7 GB is under 7.5 GB but over the 6.4 GB a machine can give it.
+    squeezed = _qwen3_8b_on(_ram(7.5, 7.0))
+    assert squeezed.placement is Placement.EXCLUDED
+    assert "exceeds" in squeezed.reason
+
+
+def test_a_roomy_machine_is_unchanged() -> None:
+    """# FIXES H1"""
+    fit = _qwen3_8b_on(_ram(32.0, 20.0))
+
+    assert fit.placement is Placement.CPU
+    assert not fit.tight
+    assert fit.reason == "6.7 GB fits in system memory; no usable accelerator found"
+
+
+def test_a_model_that_loads_now_is_recommended_over_one_that_would_swap() -> None:
+    """# FIXES H1: recommend took the largest model that passed, pushing toward the limit."""
+    picks = recommend(_ram(8.0, 6.2), [], load_catalog(), roles=["planner"], context=8192)
+
+    assert [(p.role, p.model.tag, p.fit.tight) for p in picks] == [
+        ("planner", "mistral:latest", False)
+    ]

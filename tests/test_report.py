@@ -313,3 +313,33 @@ def test_a_status_hue_is_never_the_only_signal(profile: Profile) -> None:
     page = render_html(Report(source=profile.source.path, profile=profile, findings=[finding]))
 
     assert "qualified</span>" in page.replace("\n", "").replace("  ", "")
+
+
+def _between(page: str, start: str, ends: tuple[str, ...]) -> str:
+    """The text of one section: from its heading to whichever next marker comes first."""
+    begin = page.index(start)
+    stops = [page.find(end, begin + len(start)) for end in ends]
+    stops = [stop for stop in stops if stop != -1]
+    return page[begin : min(stops) if stops else len(page)]
+
+
+def test_failed_and_never_tried_ideas_are_reported_apart(report: Report) -> None:
+    """# FIXES B11: an idea beyond -n was listed as though it had been tried and failed."""
+    report.failed = ["Why did March dip?"]
+    report.unanswered = ["What drives returns?", "Who buys twice?"]
+    report.limit = 5
+
+    md = render_markdown(report)
+    failed = _between(md, "## Could not answer", ("\n## ",))
+    skipped = _between(md, "## Not attempted (beyond -n 5)", ("\n## ",))
+    assert "Why did March dip?" in failed
+    assert "What drives returns?" not in failed
+    assert "What drives returns?" in skipped and "Who buys twice?" in skipped
+    assert "Why did March dip?" not in skipped
+
+    page = html.unescape(render_html(report))
+    failed = _between(page, 'id="could-not-answer"', ("</section>",))
+    skipped = _between(page, 'id="not-attempted"', ("</section>",))
+    assert "Why did March dip?" in failed and "Who buys twice?" not in failed
+    assert "Who buys twice?" in skipped and "Why did March dip?" not in skipped
+    assert "beyond -n 5" in skipped

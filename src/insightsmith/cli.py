@@ -426,7 +426,10 @@ def forge(
     router = Router()
 
     asked = list(questions or [])
-    unanswered: list[str] = []
+    # Two lists, because they mean different things: a failure was attempted,
+    # and an idea beyond -n never was.
+    failed: list[str] = []
+    not_run: list[str] = []
     if not asked:
         console.print(f"[dim]proposing analyses for {escape(path.name)}...[/]")
         try:
@@ -434,7 +437,7 @@ def forge(
         except InsightsmithError as exc:
             _fail(exc)
         asked = [idea.question for idea in proposed[:limit]]
-        unanswered = [idea.question for idea in proposed[limit:]]
+        not_run = [idea.question for idea in proposed[limit:]]
         if not asked:
             _fail("no analyses proposed; pass questions explicitly")
 
@@ -454,7 +457,7 @@ def forge(
             # One question failing is not the run failing. Say so and carry on,
             # or a four-question report is lost to the fifth.
             errors.print(f"[yellow]skipped:[/] {escape(_first_line(exc))}")
-            unanswered.append(question)
+            failed.append(question)
             continue
 
         story = ""
@@ -493,7 +496,9 @@ def forge(
         source=path,
         profile=profile_result,
         findings=findings,
-        unanswered=unanswered,
+        unanswered=not_run,
+        failed=failed,
+        limit=limit if not_run else None,
         card_hash=getattr(card, "hash", ""),
         engine=chosen.value,
         models=router.resolved,
@@ -503,7 +508,8 @@ def forge(
     console.print()
     console.print(
         f"[green]forged[/] {len(findings)} finding(s) from {escape(path.name)}"
-        + (f", {len(unanswered)} left unrun" if unanswered else "")
+        + (f", {len(failed)} could not be answered" if failed else "")
+        + (f", {len(not_run)} not attempted (beyond -n {limit})" if not_run else "")
     )
     for line in written:
         console.print(f"  {line}")

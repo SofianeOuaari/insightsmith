@@ -577,3 +577,17 @@ def test_a_bare_expression_is_evaluated_against_df() -> None:
     assert outcome.ok, outcome.traceback
     assert outcome.kind == "frame"
     assert outcome.frame is not None and outcome.frame.item() == 2
+
+
+def test_a_multiindex_result_keeps_its_key_columns() -> None:
+    """# FIXES B4: a MultiIndex has `.names`, and its `.name` is None."""
+    pytest.importorskip("pandas")
+    frame = pl.DataFrame(
+        {"region": ["n", "n", "s"], "product": ["a", "b", "a"], "sales": [1.0, 2.0, 3.0]}
+    )
+    code = 'result = df.groupby(["region", "product"])["sales"].sum()'
+    outcome = run(code, frame, gate=check(code), engine=Engine.PANDAS)
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.frame is not None
+    assert outcome.frame.columns == ["region", "product", "sales"]

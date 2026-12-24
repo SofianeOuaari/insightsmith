@@ -282,7 +282,10 @@ elif type(result).__module__.split(".")[0] in ("pandas", "fireducks"):
 if _frame is not None:
     if hasattr(_frame, "to_frame") and getattr(_frame, "ndim", 2) == 1:
         _frame = _frame.to_frame()
-    _frame = _frame.reset_index() if _frame.index.name is not None else _frame
+    # .names, not .name: a MultiIndex from a groupby on several keys has a None
+    # .name, and checking it dropped every key column. Duck-typed for FireDucks.
+    if any(n is not None for n in getattr(_frame.index, "names", [None])):
+        _frame = _frame.reset_index()
     try:
         _frame.to_parquet(_dir / "result.parquet", index=False)
     except Exception:

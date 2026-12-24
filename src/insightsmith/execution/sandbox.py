@@ -31,17 +31,162 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.engine import Engine
-from insightsmith.execution.gate import Verdict, check
+from insightsmith.execution.gate import ALLOWED_IMPORTS, BANNED_CALLS, Verdict, check
 
 __all__ = ["DEFAULT_LIMITS", "Limits", "SandboxResult", "run"]
 
 #: Whether a virtual-address-space cap can be applied without breaking imports.
 _MEMORY_CAP_SUPPORTED: Final = sys.platform.startswith("linux")
 
+#: What every runner puts in front of the snippet: builtins without the ones the
+#: gate refuses, and an ``import`` that applies the gate's allowlist at runtime.
+#: The gate reads source text, and an alias (``f = __import__``) or a module that
+#: carries ``os`` as a plain attribute (``from warnings import sys``) gets past a
+#: reading. The allowlist is formatted in from gate.py, so it stays the one place
+#: that says what may be imported.
+_GUARD: Final = """\
+import builtins as _builtins_module
+import types as _types
+
+_ALLOWED_IMPORTS = frozenset(@ALLOWED_IMPORTS@)
+_real_import = _builtins_module.__import__
+
+
+def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level != 0:
+        raise ImportError("sandbox: relative imports are not allowed")
+    if name.partition(".")[0] not in _ALLOWED_IMPORTS:
+        raise ImportError(f"sandbox: import of {name!r} is not allowed")
+    names = tuple(fromlist or ())
+    for item in names:
+        if str(item).startswith("_"):
+            raise ImportError(f"sandbox: importing {item!r} from {name!r} is not allowed")
+    module = _real_import(name, globals, locals, fromlist, level)
+    if "*" in names:
+        names = tuple(
+            getattr(module, "__all__", None) or [n for n in vars(module) if not n.startswith("_")]
+        )
+    # An allowed module can hold a disallowed one as a plain attribute.
+    for item in names:
+        value = getattr(module, str(item), None)
+        if isinstance(value, _types.ModuleType):
+            if value.__name__.partition(".")[0] not in _ALLOWED_IMPORTS:
+                raise ImportError(f"sandbox: {name}.{item} is not allowed")
+    return module
+
+
+_safe_builtins = {
+    _key: _value
+    for _key, _value in vars(_builtins_module).items()
+    if _key not in frozenset(@BANNED_CALLS@)
+}
+_safe_builtins["__import__"] = _guarded_import
+
+
+# The audit hook, installed right before the snippet runs and impossible to
+# remove once it is. Defence in depth for whatever gets past the gate and the
+# namespace at the Python level. Native code is invisible to it: polars does its
+# file I/O in Rust and numpy in C, which is why the gate refuses library I/O by
+# name. This layer stops accidents, not a determined attacker. Everything the
+# hook consults is local to it, so nothing at module level can be edited to
+# loosen it.
+def _install_audit_hook(work):
+    import os as _os
+    import sys as _sys
+
+    denied = frozenset(
+        {
+            # processes
+            "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork", "os.forkpty",
+            "subprocess.Popen", "pty.spawn",
+            # network
+            "socket.connect", "socket.bind", "socket.getaddrinfo", "socket.sendto",
+            "socket.sendmsg", "http.client.connect", "urllib.Request",
+            # native code (ctypes.dlopen is decided by path, below)
+            "ctypes.dlsym", "ctypes.cdata",
+        }
+    )
+    # Filesystem events, by the positions of their path arguments.
+    filesystem = {
+        "os.remove": (0,), "os.rename": (0, 1), "os.rmdir": (0,), "os.mkdir": (0,),
+        "os.symlink": (0, 1), "os.link": (0, 1), "os.truncate": (0,), "os.chmod": (0,),
+        "os.chown": (0,), "os.chdir": (0,), "os.listdir": (0,), "os.scandir": (0,),
+        "shutil.rmtree": (0,), "shutil.copyfile": (0, 1), "shutil.move": (0, 1),
+        "glob.glob": (0,),
+    }
+    # Listing a directory reads it. The import system lists package directories
+    # on sys.path whenever a lazy import fills its cache (scipy does this all the
+    # time), so listings follow the read rule and the rest the write rule.
+    listings = frozenset({"os.listdir", "os.scandir", "glob.glob"})
+
+    realpath, normcase = _os.path.realpath, _os.path.normcase
+    fspath, fsdecode, sep = _os.fspath, _os.fsdecode, _os.sep
+    write_flags = _os.O_WRONLY | _os.O_RDWR | _os.O_APPEND | _os.O_CREAT | _os.O_TRUNC
+
+    def resolve(path):
+        # normcase: Windows paths compare without regard to case.
+        path = fspath(path)
+        return normcase(realpath(fsdecode(path) if isinstance(path, bytes) else path))
+
+    def roots(paths):
+        return tuple({resolve(path).rstrip(sep) + sep for path in paths if path})
+
+    # Lazy imports (scipy's, above all) read from sys.path after the hook is in.
+    writable = roots([work])
+    readable = roots([work, _sys.prefix, _sys.base_prefix, _sys.exec_prefix, *_sys.path])
+    # Packages load their own native libraries through ctypes: on Windows,
+    # scipy.special and scikit-learn do it when imported. A file inside the
+    # Python installation is code the user installed. A bare name is looked up
+    # on the system (libc, and its system()), and the work dir is the snippet's
+    # to write, so neither is loaded.
+    loadable = roots([_sys.prefix, _sys.base_prefix, _sys.exec_prefix, *_sys.path])
+
+    def inside(path, allowed):
+        if path is None:  # os.listdir() with no argument lists the work dir
+            path = "."
+        if isinstance(path, int):
+            return False
+        try:
+            return (resolve(path) + sep).startswith(allowed)
+        except (TypeError, ValueError):
+            return False
+
+    def hook(event, args):
+        if event in denied:
+            raise PermissionError(f"sandbox: {event} is not allowed")
+        if event == "ctypes.dlopen":
+            name = args[0] if args else None
+            if name is None or not inside(name, loadable) or inside(name, writable):
+                raise PermissionError(f"sandbox: {event} is not allowed")
+            return
+        if event == "open":
+            path, mode, flags = (tuple(args) + (None, None, None))[:3]
+            if isinstance(path, int):  # an already open descriptor
+                return
+            writes = isinstance(mode, str) and any(c in mode for c in "wax+")
+            writes = writes or bool(isinstance(flags, int) and flags & write_flags)
+            if not inside(path, writable if writes else readable):
+                raise PermissionError(f"sandbox: {event} is not allowed")
+            return
+        positions = filesystem.get(event)
+        if positions is not None:
+            allowed = readable if event in listings else writable
+            for position in positions:
+                path = args[position] if position < len(args) else None
+                if not inside(path, allowed):
+                    raise PermissionError(f"sandbox: {event} is not allowed")
+
+    _sys.addaudithook(hook)
+""".replace("@ALLOWED_IMPORTS@", repr(sorted(ALLOWED_IMPORTS))).replace(
+    "@BANNED_CALLS@", repr(sorted(BANNED_CALLS))
+)
+
 #: The child's whole program. Two versions rather than one with branches: the
 #: snippet has to meet exactly the library it was written for, and a runner that
 #: imports both would make a FireDucks failure look like a Polars one.
-_POLARS_RUNNER: Final = """\
+_POLARS_RUNNER: Final = (
+    _GUARD
+    + """\
 import json, sys, pathlib
 import polars as pl
 
@@ -52,7 +197,27 @@ fig = None
 
 try:
     _src = (_dir / "snippet.py").read_text(encoding="utf-8")
-    exec(compile(_src, "snippet.py", "exec"), globals())
+    # A fresh namespace holding what the coder's prompt promises and nothing
+    # else: the runner's own sys, pathlib and _dir stay out of the snippet's reach.
+    # __name__ is what 0.9.0 gave the snippet, and libraries that walk the stack
+    # (FireDucks looks for the user's frame by it) expect every module to have one.
+    _ns = {
+        "__builtins__": _safe_builtins,
+        "__name__": "__main__",
+        "df": df,
+        "pl": pl,
+        "result": None,
+        "fig": None,
+    }
+    _install_audit_hook(_dir)
+    exec(compile(_src, "snippet.py", "exec"), _ns)
+    result = _ns.get("result")
+    fig = _ns.get("fig")
+    # A bare expression is a question about df, not an answer: its repr would
+    # come back as the result. Evaluated against df as the snippet left it, a
+    # 1x1 answer then takes the same path as any other frame.
+    if isinstance(result, pl.Expr):
+        result = _ns.get("df", df).select(result)
     # A LazyFrame is a query plan, not an answer. Collecting it here rather than
     # rejecting it keeps the guide's lazy-first advice usable, and doing it
     # inside the try means a plan that fails to execute reports the real error.
@@ -83,8 +248,11 @@ else:
 
 (_dir / "result.json").write_text(json.dumps(out), encoding="utf-8")
 """
+)
 
-_FIREDUCKS_RUNNER: Final = """\
+_FIREDUCKS_RUNNER: Final = (
+    _GUARD
+    + """\
 import json, sys, pathlib
 import fireducks.pandas as pd
 
@@ -95,7 +263,19 @@ fig = None
 
 try:
     _src = (_dir / "snippet.py").read_text(encoding="utf-8")
-    exec(compile(_src, "snippet.py", "exec"), globals())
+    # See the Polars runner: what the prompt promises, and nothing of ours.
+    _ns = {
+        "__builtins__": _safe_builtins,
+        "__name__": "__main__",
+        "df": df,
+        "pd": pd,
+        "result": None,
+        "fig": None,
+    }
+    _install_audit_hook(_dir)
+    exec(compile(_src, "snippet.py", "exec"), _ns)
+    result = _ns.get("result")
+    fig = _ns.get("fig")
 except BaseException:
     import traceback
     (_dir / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
@@ -113,7 +293,10 @@ elif type(result).__module__.split(".")[0] in ("pandas", "fireducks"):
 if _frame is not None:
     if hasattr(_frame, "to_frame") and getattr(_frame, "ndim", 2) == 1:
         _frame = _frame.to_frame()
-    _frame = _frame.reset_index() if _frame.index.name is not None else _frame
+    # .names, not .name: a MultiIndex from a groupby on several keys has a None
+    # .name, and checking it dropped every key column. Duck-typed for FireDucks.
+    if any(n is not None for n in getattr(_frame.index, "names", [None])):
+        _frame = _frame.reset_index()
     try:
         _frame.to_parquet(_dir / "result.parquet", index=False)
     except Exception:
@@ -145,6 +328,7 @@ else:
 
 (_dir / "result.json").write_text(json.dumps(out), encoding="utf-8")
 """
+)
 
 #: pandas and FireDucks share a runner because they share an API. Only the
 #: import differs, and swapping it is what makes the two directly comparable:
@@ -304,7 +488,7 @@ def _spawn(work: Path, limits: Limits) -> tuple[subprocess.CompletedProcess[str]
             timeout=limits.timeout_seconds,
             check=False,
             cwd=work,
-            env=_scrubbed_env(),
+            env=_scrubbed_env(work),
             stdin=subprocess.DEVNULL,
             preexec_fn=_apply_limits(limits) if os.name == "posix" else None,
         )
@@ -313,7 +497,19 @@ def _spawn(work: Path, limits: Limits) -> tuple[subprocess.CompletedProcess[str]
     return completed, False
 
 
-def _scrubbed_env() -> dict[str, str]:
+#: One cap for every thread pool the child might start.
+_THREADS: Final = "4"
+_THREAD_VARIABLES: Final = (
+    "POLARS_MAX_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_MAX_THREADS",
+)
+
+
+def _scrubbed_env(work: Path | None = None) -> dict[str, str]:
     """A minimal environment: no credentials, no proxies, no PYTHON* settings."""
     keep = ["PATH", "LANG", "LC_ALL", "TMPDIR"]
     if os.name == "nt":
@@ -332,9 +528,13 @@ def _scrubbed_env() -> dict[str, str]:
         ]
     env = {name: os.environ[name] for name in keep if name in os.environ}
 
-    # Bound the thread pool explicitly. RLIMIT_NPROC cannot do it (see Limits),
-    # and an unbounded pool on a many-core box is its own denial of service.
-    env["POLARS_MAX_THREADS"] = "4"
+    # Bound every thread pool explicitly. RLIMIT_NPROC cannot do it (see Limits),
+    # and an unbounded pool on a many-core box is its own denial of service. The
+    # BLAS and OpenMP pools matter as much as polars': OpenBLAS starts one thread
+    # per core, and on a 128-core machine under RLIMIT_AS importing scipy.stats
+    # fails with "failed to map segment", or as a KeyboardInterrupt mid-import.
+    for variable in _THREAD_VARIABLES:
+        env[variable] = _THREADS
 
     # The parent already imported polars on this machine, so the CPU check has
     # passed. Re-running it here is not a second safety net: with a minimal
@@ -342,6 +542,18 @@ def _scrubbed_env() -> dict[str, str]:
     # "every flag missing" rather than "could not detect", raising
     # `unknown feature flag: 'sse3'` before the snippet runs.
     env["POLARS_SKIP_CPU_CHECK"] = "1"
+
+    # matplotlib reads ~/.config/matplotlib unless told otherwise, which is
+    # outside what the runner's audit hook lets the child read. A fresh work dir
+    # means a fresh font cache, but the hook keeps the scan to matplotlib's own
+    # fonts and the rebuild measured 0.08 s, so no cache is kept between runs.
+    if work is not None:
+        env["MPLCONFIGDIR"] = str(work)
+
+    # The runner's audit hook refuses to start processes, and joblib's process
+    # pool (n_jobs=-1 in scikit-learn) then fails with an error that names
+    # neither. Told up front, joblib runs the same work on threads.
+    env["JOBLIB_MULTIPROCESSING"] = "0"
     return env
 
 

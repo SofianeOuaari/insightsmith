@@ -36,6 +36,13 @@ DEFAULT_CONFIG_PATH: Final = Path.home() / ".insightsmith" / "config.toml"
 #: Roles the router knows about. Config may name a subset.
 ROLES: Final = ("planner", "coder", "critic", "cheap", "vision", "reasoner", "embed")
 
+#: Role names the README once documented. The agents read ``planner`` and
+#: ``cheap``; these load as those, with a warning.
+_ROLE_ALIASES: Final = {"ideation": "planner", "narrator": "cheap"}
+#: Keys the loader reads. Anything else is a typo or a key in the wrong table.
+_TOP_LEVEL_KEYS: Final = frozenset({"engine", "local_only", "roles", "budget", "base_urls"})
+_BUDGET_KEYS: Final = frozenset({"max_usd_per_session", "local_only", "engine"})
+
 _DEFAULT_ROLES: Final[dict[str, str]] = {
     "planner": "ollama/qwen3:8b",
     "coder": "ollama/qwen3:8b",
@@ -76,6 +83,11 @@ _TEMPLATE: Final = """\
 # `ismith doctor` reports what actually fits; `ismith models` shows what each
 # role resolves to now.
 
+# Which dataframe API generated code is written against: polars, pandas or
+# fireducks. Polars is the default and the only one with no platform caveat.
+# It is a top-level key, so it stays above [roles].
+# engine = "polars"
+
 [roles]
 {roles}
 
@@ -87,10 +99,6 @@ max_usd_per_session = 0.50
 # hard failure, not a warning: configuration will not load if a role points at a
 # remote model.
 local_only = false
-
-# Which dataframe API generated code is written against: polars, pandas or
-# fireducks. Polars is the default and the only one with no platform caveat.
-# engine = "polars"
 """
 
 
@@ -153,21 +161,53 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         except (tomllib.TOMLDecodeError, OSError) as exc:
             raise ConfigError(f"could not read {target}: {exc}") from exc
 
+    for key in payload:
+        if key not in _TOP_LEVEL_KEYS:
+            _warn(f"{target}: unknown top-level key {key!r} is ignored (an error from 1.0.0)")
+
+    given = payload.get("roles") or {}
     roles = dict(_DEFAULT_ROLES)
-    for role, model in (payload.get("roles") or {}).items():
+    for role, model in given.items():
         if not isinstance(model, str):
             raise ConfigError(f"roles.{role} must be a string, got {type(model).__name__}")
+        if role in _ROLE_ALIASES:
+            real = _ROLE_ALIASES[role]
+            if real in given:
+                _warn(f"{target}: roles.{role} is deprecated and ignored: roles.{real} is set")
+                continue
+            _warn(f"{target}: roles.{role} is deprecated; it is read as roles.{real}")
+            role = real
+        elif role not in ROLES:
+            raise ConfigError(f"{target}: unknown role {role!r}. The roles are: {', '.join(ROLES)}")
         roles[role] = model
 
     raw_budget = payload.get("budget") or {}
+    for key in raw_budget:
+        if key not in _BUDGET_KEYS:
+            _warn(f"{target}: unknown key budget.{key} is ignored (an error from 1.0.0)")
     budget = Budget(
         max_usd_per_session=float(raw_budget.get("max_usd_per_session", 0.50)),
         local_only=bool(raw_budget.get("local_only", False)),
     )
+    # Any one of the three places turns it on. The README showed it at the top
+    # level, and a privacy switch written where the docs said must not be ignored.
+    if bool(payload.get("local_only", False)):
+        budget.local_only = True
     if env.get("INSIGHTSMITH_LOCAL_ONLY", "").lower() in {"1", "true", "yes"}:
         budget.local_only = True
 
-    raw_engine = payload.get("engine", Engine.POLARS.value)
+    raw_engine = payload.get("engine")
+    if "engine" in raw_budget:
+        if raw_engine is None:
+            raw_engine = raw_budget["engine"]
+            _warn(
+                f"{target}: engine is set under [budget]. It was used, but it belongs at "
+                "the top level, above [roles]"
+            )
+        else:
+            _warn(f"{target}: budget.engine is ignored; the top-level engine is set")
+    if raw_engine is None:
+        raw_engine = Engine.POLARS.value
     try:
         engine = Engine(str(raw_engine))
     except ValueError as exc:
@@ -181,19 +221,30 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         base_urls=dict(payload.get("base_urls") or {}),
         path=target if target.is_file() else None,
     )
-    _enforce_local_only(config)
+    _enforce_local_only(config, env)
     return config
 
 
-def _enforce_local_only(config: Config) -> None:
+def _warn(message: str) -> None:
+    """A mistake that loads anyway, said on stderr so ``--json`` output stays clean."""
+    print(f"insightsmith: warning: {message}", file=sys.stderr)
+
+
+def _enforce_local_only(config: Config, environ: Mapping[str, str]) -> None:
     """Hard-fail rather than quietly downgrading the guarantee."""
     if not config.budget.local_only:
         return
     # Imported here so config stays importable without the provider layer.
-    from insightsmith.llm.registry import is_local_model
+    from insightsmith.llm.registry import is_local_model, resolve_base_url
+
+    def where(model: str) -> str:
+        url = resolve_base_url(model.partition("/")[0], base_urls=config.base_urls, environ=environ)
+        return f"{model} at {url}" if url else model
 
     offenders = sorted(
-        f"{role} = {model}" for role, model in config.roles.items() if not is_local_model(model)
+        f"{role} = {where(model)}"
+        for role, model in config.roles.items()
+        if not is_local_model(model, base_urls=config.base_urls, environ=environ)
     )
     if offenders:
         raise ConfigError(

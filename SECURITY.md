@@ -28,14 +28,30 @@ VM, a separate unprivileged user — if that is your situation.
 
 | Layer | What it does | Where it fails |
 |---|---|---|
-| **AST gate** | Allowlists imports and refuses `eval`, `exec`, `compile`, `__import__`, `open`, `getattr`, `globals`, and any `_`-prefixed attribute | Static analysis only. It cannot reason about values, and a novel route through an allowed library is not covered |
+| **AST gate** | Allowlists imports and refuses `_`-prefixed names in `from … import`. Refuses `eval`, `exec`, `compile`, `__import__`, `open`, `getattr`, `globals` and the other dynamic builtins wherever their name appears, not only where they are called. Refuses any `_`-prefixed attribute, and any attribute named after a module that leads out of the sandbox (`os`, `sys`, `subprocess`, `pathlib`, …). Refuses library calls that read a file (`read_*`, `scan_*`) or write one to a named target (`write_*`, `sink_*`, `to_csv`, `savefig`, …) | Static analysis only. It cannot reason about values, and a novel route through an allowed library is not covered |
+| **Fresh namespace** | The snippet runs in a namespace of its own holding `df`, the engine's alias (`pl` or `pd`), `result` and `fig`, with builtins that omit everything the gate refuses. The runner's own modules and variables are not in it | Every object the snippet can reach is still a Python object, and objects lead to other objects |
+| **Guarded import** | `import` inside the snippet applies the gate's allowlist at runtime: no relative imports, no private names, and no disallowed module reached through an allowed one | It guards the import statement. A module that is already loaded can still be reachable through attributes the gate did not refuse |
+| **Audit hook** | `sys.addaudithook`, installed just before the snippet runs and impossible to remove: refuses starting processes, opening network connections, and loading a native library through `ctypes` unless it is a file inside the Python installation (packages such as scipy and scikit-learn load their own that way on Windows). File writes and filesystem changes are confined to the scratch directory; reads to the scratch directory, the Python installation and `sys.path` | It only sees what Python audits. Native code is invisible to it: polars reads and writes files in Rust and numpy in C, which is why the gate refuses library I/O by name |
 | **Separate process** | `sys.executable -I`, fresh temp directory, scrubbed environment (no credentials, no proxies, no `PYTHON*`), stdin closed | Same user, same filesystem permissions as you |
 | **Wall-clock timeout** | Kills after 60s by default | — |
 | **`RLIMIT_CPU`** | Terminates a looping snippet | **POSIX only** |
 | **`RLIMIT_AS`** | Caps address space at 4 GB | **Linux only** — see below |
 | **`RLIMIT_FSIZE`** | Caps written file size at 256 MB | **POSIX only** |
-| **Data staging** | The snippet gets a Parquet copy in a scratch directory, never a path into your tree | It can still reach any file your user can, if it finds a way to open one |
+| **Data staging** | The snippet gets a Parquet copy in a scratch directory, never a path into your tree | Native code the gate does not recognise can still reach any file your user can |
 | **`--approve`** | Prints the code and waits for you | Off by default for `ismith ask` |
+
+### Where it fails
+
+- **Native code is not seen by the audit hook.** The hook is called for what the
+  Python runtime audits. A library that does its work in Rust or C (polars file
+  I/O, numpy) bypasses it entirely, and the gate catching such calls by name is
+  the only thing that stops them.
+- **Python cannot be contained by inspection.** Every layer above is a filter.
+  Together they stop a model's accidents, and a deliberately crafted bypass of
+  all of them is still to be expected.
+- **Untrusted prompts need OS-level isolation, which insightsmith does not
+  provide.** If someone else can choose the text sent to your model, run the
+  whole tool inside a container, a VM or under a separate unprivileged user.
 
 ### The memory cap is Linux-only
 
@@ -49,16 +65,17 @@ be stopped by the CPU limit or the timeout rather than by a memory ceiling.
 
 ### On Windows, the resource limits do not exist
 
-`resource.setrlimit` is POSIX-only. On Windows the AST gate and the wall-clock
-timeout are the only limits that apply: a snippet that allocates without bound
-can exhaust memory, and one that writes without bound can fill the disk.
+`resource.setrlimit` is POSIX-only. On Windows the gate, the fresh namespace,
+the guarded import, the audit hook and the wall-clock timeout still apply, and
+no resource limit does: a snippet that allocates without bound can exhaust
+memory, and one that writes without bound can fill the disk.
 `SandboxResult.limits_enforced` reports which situation you are in.
 
 ### The process runs as you
 
 There is no privilege separation. The child has your user's permissions and can
-reach anything you can. The gate is what stands between a generated snippet and
-your home directory, and the gate is a filter, not a jail.
+reach anything you can. The gate and the audit hook are what stand between a
+generated snippet and your home directory, and both are filters, not a jail.
 
 ## Deliberate deviations from the design document
 
@@ -77,9 +94,9 @@ back as JSON, frames as Parquet.
 per-process — it counts every process your user already has — so any workable cap
 is either far beyond anything a snippet could reach or immediately fatal. It also
 caps threads, and polars spawns them at import, so a low value kills the process
-before the snippet runs. Process spawning is prevented by the gate refusing `os`,
-`subprocess` and `multiprocessing` instead. `Limits(processes=…)` sets it if you
-want it.
+before the snippet runs. Process spawning is refused by the gate, which does not
+allow `os`, `subprocess` or `multiprocessing`, and by the audit hook instead.
+`Limits(processes=…)` sets it if you want it.
 
 ## What you can do
 

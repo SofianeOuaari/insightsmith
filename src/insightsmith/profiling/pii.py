@@ -10,6 +10,8 @@ is defence in depth, not a substitute for it.
 
 from __future__ import annotations
 
+import datetime
+import decimal
 import re
 from typing import Final
 
@@ -45,6 +47,23 @@ _CARD_CANDIDATE: Final = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 _PHONE: Final = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,17}\d(?!\w)")
 #: E.164 allows 15 digits; 7 is the shortest real subscriber number.
 _PHONE_DIGITS: Final = (7, 15)
+#: A date or datetime has a phone number's worth of digits and is not one. The
+#: hour-only form is there because _PHONE stops at the first colon, so
+#: "2025-01-29 13:45:00" reaches _phone_or_keep as "2025-01-29 13".
+_DATE_LIKE: Final = re.compile(
+    r"^\d{4}-\d{2}-\d{2}([ T]\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?)?$|^\d{1,2}[./-]\d{1,2}[./-]\d{4}$"
+)
+#: Values that are numbers or points in time. Their text only resembles contact
+#: data, so they are not content-masked; a sensitive column name still blanks them.
+_PLAIN: Final = (
+    int,
+    float,
+    decimal.Decimal,
+    bool,
+    datetime.date,
+    datetime.time,
+    datetime.timedelta,
+)
 
 _MASK: Final = {
     "email": "<email>",
@@ -98,6 +117,8 @@ def _phone_or_keep(candidate: str, found: set[str]) -> str:
     ends up listed on the card, where a model short of columns reads "phone" as
     the name of one.
     """
+    if _DATE_LIKE.match(candidate.strip()):
+        return candidate
     digits = sum(character.isdigit() for character in candidate)
     low, high = _PHONE_DIGITS
     if not low <= digits <= high:
@@ -111,14 +132,18 @@ def _phone_or_keep(candidate: str, found: set[str]) -> str:
 def mask_value(value: object, *, column: str = "") -> tuple[str, set[str]]:
     """Mask a single cell, taking the column name into account.
 
-    A sensitive column name blanks the value outright; the model needs to know
-    the column exists and what shape it has, never what is in it.
+    A sensitive column name blanks the value outright, whatever its type; the
+    model needs to know the column exists and what shape it has, never what is
+    in it. After that only text is content-masked: a number or a date is
+    returned as it reads, because its digits are not a phone number.
     """
     if value is None:
         return "", set()
     text = str(value)
     if column and is_sensitive_column(column):
         return "<redacted>", {"column_name"}
+    if isinstance(value, _PLAIN):
+        return text, set()
     return mask_text(text)
 
 

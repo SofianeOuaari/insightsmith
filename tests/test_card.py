@@ -278,3 +278,41 @@ def test_a_mostly_numeric_column_with_prose_in_it_is_not_flagged(tmp_path: Path)
     entries = {c["name"]: c for c in build_card(result, frame).columns}
 
     assert "numeric_text" not in entries["height"]
+
+
+def test_top_values_that_look_like_contact_data_are_redacted(tmp_path: Path) -> None:
+    """# FIXES P3: a harmless column name is no proof its values are harmless."""
+    path = tmp_path / "contacts.csv"
+    emails = ["ada@example.com", "alan@example.com", "grace@example.com"]
+    rows = "\n".join(f"{emails[i % 3]},{i}" for i in range(300))
+    path.write_text(f"contact,spend\n{rows}\n", encoding="utf-8")
+
+    card = _card(path)
+    body = card.to_json()
+
+    assert "@" not in body
+    contact = next(column for column in card.columns if column["name"] == "contact")
+    assert contact.get("top") == "<redacted>"
+    assert "<email>" in card.to_dict()["masked"]
+
+
+@pytest.mark.parametrize("date", ["2025-01-29", "2025-01-29 13:45:00", "29.01.2025"])
+def test_a_date_is_not_a_phone_number(date: str) -> None:
+    """# FIXES B3: every ISO date in the card's examples became `<phone>`."""
+    assert mask_text(date) == (date, set())
+    assert mask_value(date, column="order_date") == (date, set())
+
+
+def test_a_real_phone_number_is_still_masked() -> None:
+    """# FIXES B3"""
+    masked, kinds = mask_text("+49 30 1234567")
+    assert masked == "<phone>" and kinds == {"phone"}
+
+
+def test_numbers_and_dates_are_not_content_masked_but_names_still_win() -> None:
+    """# FIXES B3: a `phone` column stored as Int64 must not leak by being a number."""
+    import datetime
+
+    assert mask_value(datetime.date(2025, 1, 29)) == ("2025-01-29", set())
+    assert mask_value(datetime.datetime(2025, 1, 29, 13, 45)) == ("2025-01-29 13:45:00", set())
+    assert mask_value(4915112345678, column="phone")[0] == "<redacted>"

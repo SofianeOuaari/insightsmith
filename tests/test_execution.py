@@ -8,13 +8,15 @@ explicit about that), but accidents reach the same filesystem.
 
 from __future__ import annotations
 
+import os
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 
 import polars as pl
 import pytest
 
 from insightsmith.engine import Engine
-from insightsmith.execution.gate import ALLOWED_IMPORTS, check
+from insightsmith.execution.gate import ALLOWED_IMPORTS, Verdict, check
 from insightsmith.execution.sandbox import _MEMORY_CAP_SUPPORTED, Limits, run
 
 
@@ -70,6 +72,63 @@ def test_the_gate_refuses(label: str, source: str) -> None:
     verdict = check(source)
     assert not verdict.allowed, f"{label} was allowed through"
     assert verdict.reasons
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import dataclasses; result = dataclasses.inspect.os.getpid()",
+        'import typing; result = typing.sys.modules["os"]',
+        "f = __import__",
+        "x = eval",
+        "del open",
+        "from random import _os",
+    ],
+)
+def test_the_gate_refuses_banned_names_anywhere(source: str) -> None:
+    """# FIXES S2: a banned builtin in any position, `_` from-imports, module attributes."""
+    verdict = check(source)
+    assert not verdict.allowed, f"{source!r} was allowed through"
+
+
+def test_a_column_spelt_like_a_module_is_pointed_at_brackets() -> None:
+    """# FIXES S2: `df.code` is refused now, so the refusal says what to write instead."""
+    verdict = check("result = df.code.sum()")
+
+    assert not verdict.allowed
+    assert any('df["code"]' in reason for reason in verdict.reasons), verdict.reasons
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'result = pl.read_csv("/etc/passwd", has_header=False, separator=":")',
+        'df.write_csv("/any/path.csv")',
+        "result = pd.read_pickle(path)",
+        'result = pl.scan_parquet("elsewhere.parquet").collect()',
+        'df.to_csv(path_or_buf="/tmp/out.csv")',
+        'df.sink_parquet("/tmp/out.parquet")',
+    ],
+)
+def test_the_gate_refuses_file_io_through_a_library(source: str) -> None:
+    """# FIXES S3: polars does its I/O in Rust, so no runtime hook can see it."""
+    verdict = check(source)
+    assert not verdict.allowed, f"{source!r} was allowed through"
+
+
+def test_a_refused_export_says_the_cli_does_it() -> None:
+    """# FIXES S3: the model asked to "save the data" needs to hear where it goes."""
+    verdict = check('df.write_csv("/tmp/everything.csv")')
+    assert any("CLI" in reason for reason in verdict.reasons), verdict.reasons
+
+
+@pytest.mark.parametrize(
+    "source", ["result = df.write_csv()", "result = df.to_csv()", "result = df.to_json()"]
+)
+def test_an_export_without_a_target_returns_text_and_stays_allowed(source: str) -> None:
+    """# FIXES S3: with no file named, these return a string, which is an answer."""
+    verdict = check(source)
+    assert verdict.allowed, verdict.reasons
 
 
 def test_syntax_errors_are_refused_not_raised() -> None:
@@ -366,3 +425,242 @@ def test_an_ordinary_typed_frame_keeps_its_types(frame: pl.DataFrame) -> None:
 
     assert outcome.frame is not None
     assert outcome.frame["rev"].dtype.is_numeric()
+
+
+# --------------------------------------------------------------------------- #
+# the runner's own namespace, with the static gate switched off
+# --------------------------------------------------------------------------- #
+
+#: Each of these reached the runner's globals, or a module the allowlist lets
+#: through, on 0.9.0. `gate=Verdict(True, [])` skips the static gate, so what is
+#: tested is the runtime layer on its own, as if a gate rule were missing.
+_RUNNER_ESCAPES = [
+    'result = sys.modules["os"].getpid()',
+    'result = pathlib.Path("/etc/hostname").read_text()',
+    'f = __import__; result = f("os").getcwd()',
+    "from random import _os",
+    "from warnings import sys",
+    "from dataclasses import inspect; result = inspect.os.getcwd()",
+]
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+@pytest.mark.parametrize("source", _RUNNER_ESCAPES)
+def test_the_runner_namespace_holds_only_what_the_prompt_promises(
+    frame: pl.DataFrame, source: str, engine: Engine
+) -> None:
+    """# FIXES S1: a fresh namespace, guarded builtins and a guarded import."""
+    if engine is Engine.PANDAS:
+        pytest.importorskip("pandas")
+        pytest.importorskip("pyarrow")
+    outcome = run(source, frame, gate=Verdict(True, []), engine=engine)
+
+    assert not outcome.ok, f"{source!r} ran and returned {outcome.value!r}"
+    assert "NameError" in outcome.traceback or "ImportError" in outcome.traceback, outcome.traceback
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import math\nresult = math.sqrt(4.0)", "import numpy as np\nresult = float(np.sqrt(4.0))"],
+)
+def test_the_runner_still_imports_what_an_analysis_needs(frame: pl.DataFrame, source: str) -> None:
+    """# FIXES S1: the guarded import refuses escapes, not the analysis stack."""
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.value == 2.0
+
+
+def test_scipy_still_imports_in_the_runner(frame: pl.DataFrame) -> None:
+    """# FIXES S1: a submodule of an allowed root is allowed."""
+    pytest.importorskip("scipy")
+    outcome = run(
+        "from scipy import stats\nresult = float(stats.norm.cdf(0.0))",
+        frame,
+        limits=Limits(timeout_seconds=60),
+        gate=Verdict(True, []),
+    )
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.value == 0.5
+
+
+def test_the_pandas_runner_still_hands_the_snippet_pd(frame: pl.DataFrame) -> None:
+    """# FIXES S1: the namespace keeps the alias the coder prompt promises."""
+    pytest.importorskip("pandas")
+    code = "result = int(pd.Series([1, 2, 3]).sum())"
+    outcome = run(code, frame, gate=check(code), engine=Engine.PANDAS)
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.value == 6
+
+
+# --------------------------------------------------------------------------- #
+# the runtime audit hook, with the static gate switched off
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("engine", [Engine.POLARS, Engine.PANDAS])
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import dataclasses; dataclasses.inspect.os.system("true")',
+        'import dataclasses; result = dataclasses.inspect.os.listdir("/")',
+        'import dataclasses; result = dataclasses.inspect.os.open("/etc/hostname", 0)',
+    ],
+)
+def test_the_audit_hook_stops_what_gets_past_the_namespace(
+    frame: pl.DataFrame, source: str, engine: Engine
+) -> None:
+    """# FIXES S4: process, filesystem and open events outside the work dir."""
+    if engine is Engine.PANDAS:
+        pytest.importorskip("pandas")
+        pytest.importorskip("pyarrow")
+    outcome = run(source, frame, gate=Verdict(True, []), engine=engine)
+
+    assert not outcome.ok, f"{source!r} ran and returned {outcome.value!r}"
+    assert "sandbox:" in outcome.traceback and "is not allowed" in outcome.traceback, (
+        outcome.traceback
+    )
+
+
+def test_the_audit_hook_refuses_a_write_outside_the_work_dir(frame: pl.DataFrame, tmp_path) -> None:
+    """# FIXES S4: writes are allowed inside the work dir only."""
+    target = tmp_path / "outside.txt"
+    source = f"import dataclasses; dataclasses.inspect.os.open({str(target)!r}, 65)"
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert not outcome.ok
+    assert "sandbox: open is not allowed" in outcome.traceback, outcome.traceback
+    assert not target.exists()
+
+
+def _polars_native_library() -> str:
+    """The compiled library polars runs on: inside site-packages, and already
+    loaded in every runner, so loading it again does nothing."""
+    for name, module in sorted(sys.modules.items()):
+        path = getattr(module, "__file__", None) or ""
+        if "polars" in name and path.endswith(tuple(EXTENSION_SUFFIXES)):
+            return path
+    pytest.skip("polars has no compiled module on this install")
+
+
+def test_the_audit_hook_lets_an_installed_package_load_its_own_library(
+    frame: pl.DataFrame,
+) -> None:
+    """# FIXES S4: on Windows, scipy.special and scikit-learn load their bundled DLLs
+    through ctypes when imported, and refusing every load broke both."""
+    source = (
+        "import dataclasses\n"
+        "ctypes = dataclasses.inspect.sys.modules['ctypes']\n"
+        f"ctypes.CDLL({_polars_native_library()!r})\n"
+        "result = 1"
+    )
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+
+
+@pytest.mark.parametrize(
+    "library",
+    [
+        "'libc.so.6'",
+        "'kernel32'",
+        "os.path.abspath('planted.so')",
+        pytest.param(
+            "None", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX: the process itself")
+        ),
+    ],
+)
+def test_the_audit_hook_refuses_a_library_from_outside_the_installation(
+    frame: pl.DataFrame, library: str
+) -> None:
+    """# FIXES S4: a bare name is found on the system (libc, and its system()), and the
+    work dir is writable by the snippet, so a library there could have been planted."""
+    source = (
+        "import dataclasses\n"
+        "os = dataclasses.inspect.os\n"
+        "os.close(os.open('planted.so', os.O_CREAT | os.O_WRONLY))\n"
+        "ctypes = dataclasses.inspect.sys.modules['ctypes']\n"
+        f"ctypes.CDLL({library})\n"
+    )
+    outcome = run(source, frame, gate=Verdict(True, []))
+
+    assert not outcome.ok
+    assert "sandbox: ctypes.dlopen is not allowed" in outcome.traceback, outcome.traceback
+
+
+def test_the_audit_hook_still_lets_scipy_import_lazily(frame: pl.DataFrame) -> None:
+    """# FIXES S4: lazy imports read from sys.path, which stays readable."""
+    pytest.importorskip("scipy")
+    code = (
+        "from scipy import stats\n"
+        "result = float(stats.ttest_ind([1.0, 2.0, 3.0, 4.0], [2.0, 3.0, 4.0, 5.5]).pvalue)"
+    )
+    outcome = run(code, frame, limits=Limits(timeout_seconds=60), gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+    assert 0.0 < outcome.value < 1.0
+
+
+def test_parallel_scikit_learn_runs_on_threads_under_the_hook(frame: pl.DataFrame) -> None:
+    """# FIXES S4: processes are refused, so joblib is told to use threads."""
+    pytest.importorskip("sklearn")
+    code = (
+        "from sklearn.ensemble import RandomForestRegressor\n"
+        "X = df.select('rev').to_numpy()\n"
+        "m = RandomForestRegressor(n_estimators=4, n_jobs=-1, random_state=0)\n"
+        "result = float(m.fit(X, df['rev'].to_numpy()).score(X, df['rev'].to_numpy()))"
+    )
+    outcome = run(code, frame, limits=Limits(timeout_seconds=60), gate=Verdict(True, []))
+
+    assert outcome.ok, outcome.traceback
+
+
+def test_matplotlib_config_stays_out_of_the_home_directory(tmp_path) -> None:
+    """# FIXES S4: matplotlib reads ~/.config unless MPLCONFIGDIR says otherwise."""
+    from insightsmith.execution.sandbox import _scrubbed_env
+
+    env = _scrubbed_env(tmp_path)
+    assert "MPLCONFIGDIR" in env
+    assert not env["MPLCONFIGDIR"].startswith(str(__import__("pathlib").Path.home() / ".config"))
+
+
+def test_a_bare_expression_is_evaluated_against_df() -> None:
+    """# FIXES B1: `<Expr ...>` came back as the answer, and the narrator invented a number."""
+    code = 'result = pl.col("x").median()'
+    outcome = run(code, pl.DataFrame({"x": [1, 2, 3]}), gate=check(code))
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.kind == "frame"
+    assert outcome.frame is not None and outcome.frame.item() == 2
+
+
+def test_a_multiindex_result_keeps_its_key_columns() -> None:
+    """# FIXES B4: a MultiIndex has `.names`, and its `.name` is None."""
+    pytest.importorskip("pandas")
+    frame = pl.DataFrame(
+        {"region": ["n", "n", "s"], "product": ["a", "b", "a"], "sales": [1.0, 2.0, 3.0]}
+    )
+    code = 'result = df.groupby(["region", "product"])["sales"].sum()'
+    outcome = run(code, frame, gate=check(code), engine=Engine.PANDAS)
+
+    assert outcome.ok, outcome.traceback
+    assert outcome.frame is not None
+    assert outcome.frame.columns == ["region", "product", "sales"]
+
+
+def test_every_thread_pool_is_capped_alike() -> None:
+    """# FIXES B5: OpenBLAS starts a thread per core, and RLIMIT_AS then fails the import."""
+    from insightsmith.execution.sandbox import _scrubbed_env
+
+    env = _scrubbed_env()
+    keys = (
+        "POLARS_MAX_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "NUMEXPR_MAX_THREADS",
+    )
+    assert {key: env.get(key) for key in keys} == dict.fromkeys(keys, env["POLARS_MAX_THREADS"])

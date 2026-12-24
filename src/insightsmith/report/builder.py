@@ -129,9 +129,15 @@ class Report:
     source: Path
     profile: Profile
     findings: list[Finding] = field(default_factory=list)
-    #: Ideas that were proposed but not answered, so the reader can see what was
-    #: left on the table rather than assuming the list was exhaustive.
+    #: Ideas proposed beyond ``-n`` and never attempted, so the reader can see
+    #: what was left on the table rather than assuming the list was exhaustive.
     unanswered: list[str] = field(default_factory=list)
+    #: Questions that were attempted and gave no usable answer. Kept apart from
+    #: the above: a failure says something about the data or the model, and an
+    #: idea nobody ran says nothing at all.
+    failed: list[str] = field(default_factory=list)
+    #: The ``-n`` the run used, so "not attempted" can say why.
+    limit: int | None = None
     card_hash: str = ""
     engine: str = "polars"
     models: dict[str, str] = field(default_factory=dict)
@@ -147,6 +153,10 @@ class Report:
     @property
     def stamp(self) -> str:
         return self.created.strftime("%Y-%m-%d %H:%M UTC")
+
+    @property
+    def not_attempted_heading(self) -> str:
+        return "Not attempted" + (f" (beyond -n {self.limit})" if self.limit else "")
 
     @property
     def issues(self) -> list[str]:
@@ -238,9 +248,13 @@ def render_markdown(report: Report) -> str:
             "",
         ]
 
+    if report.failed:
+        out += ["## Could not answer", ""]
+        out += ["These were attempted and gave no usable answer:", ""]
+        out += [f"- {q}" for q in report.failed] + [""]
     if report.unanswered:
-        out += ["## Not answered", ""]
-        out += ["These were proposed and left unrun:", ""]
+        out += [f"## {report.not_attempted_heading}", ""]
+        out += ["These were proposed and never run:", ""]
         out += [f"- {q}" for q in report.unanswered] + [""]
     out += _honesty_lines()
     return "\n".join(out).rstrip() + "\n"

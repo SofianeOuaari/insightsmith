@@ -159,3 +159,49 @@ def test_a_long_result_is_capped_and_says_so(state: SessionState) -> None:
 
     assert table.row_count == repl.PREVIEW_ROWS
     assert "5 more row" in str(table.caption)
+
+
+def _scripted_router(tmp_path: Path, code: str):
+    """A router whose every role answers with the same coder reply."""
+    import json
+
+    import httpx
+
+    from insightsmith.config import load_config
+    from insightsmith.llm.ollama import OllamaProvider
+
+    body = json.dumps({"code": code, "explanation": "e"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "show" in str(request.url):
+            return httpx.Response(
+                200,
+                json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
+            )
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    config = tmp_path / "config.toml"
+    config.write_text('[roles]\ncoder = "ollama/test"\ncheap = "ollama/test"\n', encoding="utf-8")
+    router = Router(config=load_config(config, environ={}))
+    router._providers["ollama"] = OllamaProvider(client=client)
+    return router, client
+
+
+def test_chart_on_draws_a_table_answer(state: SessionState, tmp_path: Path, monkeypatch) -> None:
+    """# FIXES B10: /chart set a flag that nothing ever read."""
+    pytest.importorskip("matplotlib")
+    monkeypatch.chdir(tmp_path)
+    router, client = _scripted_router(tmp_path, "result = df")
+    state.critique = False
+
+    console = Console(width=100, force_terminal=False, no_color=True)
+    with console.capture() as captured:
+        source = iter(["/chart", "amount by region?", "/exit"])
+        repl.run(state, console=console, router=router, read=lambda _: next(source))
+    client.close()
+
+    figures = sorted((tmp_path / "insightsmith-out").glob("*.png"))
+    assert figures, captured.get()

@@ -353,8 +353,11 @@
         <a href="#finding-{{ loop.index }}" title="{{ section.finding.question }}"><span>{{ loop.index }}. {{ section.finding.question }}</span></a>
       </li>
       {% endfor %}
+      {% if report.failed %}
+      <li><a href="#could-not-answer">Could not answer</a></li>
+      {% endif %}
       {% if report.unanswered %}
-      <li><a href="#not-answered">Not answered</a></li>
+      <li><a href="#not-attempted">Not attempted</a></li>
       {% endif %}
     </ol>
   </nav>
@@ -368,7 +371,7 @@
       <h1>{{ report.title }}</h1>
       <p class="lede">
         {{ sections | length }} question{{ "" if sections | length == 1 else "s" }} answered
-        against {{ report.shape }}{% if report.unanswered %}, {{ report.unanswered | length }} left unrun{% endif %}.
+        against {{ report.shape }}{% if report.failed %}, {{ report.failed | length }} could not be answered{% endif %}{% if report.unanswered %}, {{ report.unanswered | length }} not attempted{% endif %}.
       </p>
 
       <ul class="facts">
@@ -509,10 +512,20 @@
     </article>
     {% endfor %}
 
+    {% if report.failed %}
+    <section class="unrun" id="could-not-answer">
+      <h2>Could not answer</h2>
+      <p class="lede">Attempted, with no usable answer.</p>
+      <ol>
+        {% for question in report.failed %}<li>{{ question }}</li>{% endfor %}
+      </ol>
+    </section>
+    {% endif %}
+
     {% if report.unanswered %}
-    <section class="unrun" id="not-answered">
-      <h2>Not answered</h2>
-      <p class="lede">Proposed and left unrun, so this is not the whole of what was asked.</p>
+    <section class="unrun" id="not-attempted">
+      <h2>{{ report.not_attempted_heading }}</h2>
+      <p class="lede">Proposed and never run, so this is not the whole of what was suggested.</p>
       <ol>
         {% for question in report.unanswered %}<li>{{ question }}</li>{% endfor %}
       </ol>

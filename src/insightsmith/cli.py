@@ -7,6 +7,7 @@ import json
 import platform
 import shutil
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Final, NoReturn
 
@@ -22,12 +23,10 @@ from insightsmith.agents.coder import Answer, CoderAgent
 from insightsmith.agents.critic import CriticAgent
 from insightsmith.agents.ideation import MAX_IDEAS, Idea, IdeationAgent
 from insightsmith.agents.narrator import NarratorAgent, readable
-from insightsmith.agents.viz import VizAgent
 from insightsmith.config import DEFAULT_CONFIG_PATH, Config, ensure_config, load_config
 from insightsmith.critique import Critique
 from insightsmith.engine import Engine
 from insightsmith.errors import InsightsmithError
-from insightsmith.execution.artifacts import MAX_SLUG, ArtifactStore, slugify
 from insightsmith.hardware.accel import Accelerator, detect_accelerators, detect_installed_models
 from insightsmith.hardware.probe import SystemInfo, probe_system, run_command, stream_command
 from insightsmith.hardware.recommend import (
@@ -44,6 +43,7 @@ from insightsmith.profiling.card import build_card
 from insightsmith.profiling.quality import Severity
 from insightsmith.report import Finding, Report, render_html, render_markdown, render_notebook
 from insightsmith.session import SessionState
+from insightsmith.viz.draw import draw
 
 app = typer.Typer(
     add_completion=False,
@@ -76,14 +76,14 @@ def look(
         bool, typer.Option("--ideas", help="Ask a model for ranked analysis ideas.")
     ] = False,
     max_ideas: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--max-ideas",
             "-n",
             min=1,
-            help="How many ideas to ask for. Implies --ideas.",
+            help=f"How many ideas to ask for (default {MAX_IDEAS}). Implies --ideas.",
         ),
-    ] = MAX_IDEAS,
+    ] = None,
     show_card: Annotated[
         bool, typer.Option("--card", help="Print the dataset card a model would see.")
     ] = False,
@@ -104,13 +104,14 @@ def look(
         _fail(f"could not parse {path}{hint}: {_first_line(exc)}")
 
     # Asking for a count is asking for ideas; requiring both flags would only
-    # let --max-ideas be silently ignored.
-    wants_ideas = ideas or max_ideas != MAX_IDEAS
+    # let --max-ideas be silently ignored. None, not the default count, is what
+    # says no count was given: `-n 8` asks for eight.
+    wants_ideas = ideas or max_ideas is not None
     card = build_card(result, sample) if (wants_ideas or show_card) else None
     proposals: list[Idea] = []
     if wants_ideas and card is not None:
         try:
-            proposals = IdeationAgent(router=Router()).propose(card, limit=max_ideas)
+            proposals = IdeationAgent(router=Router()).propose(card, limit=max_ideas or MAX_IDEAS)
         except InsightsmithError as exc:
             _fail(exc)
 
@@ -217,15 +218,18 @@ def ask(
         hint = f" (read as {spec.format.value})" if spec is not None else ""
         _fail(f"could not parse {path}{hint}: {_first_line(exc)}")
 
+    # With --json, stdout carries the JSON and nothing else: every status line,
+    # panel and prompt goes to stderr so the output still parses.
+    status = errors if as_json else console
     card = build_card(result, sample)
     try:
-        chosen = engine or _configured().engine
+        chosen = engine or _configured(status).engine
         answer = CoderAgent(router=Router(), guide=guide, engine=chosen, recipes=recipes).answer(
             card,
             sample,
             question,
             approve=approve,
-            on_code=_confirm if approve else None,
+            on_code=partial(_confirm, out=status) if approve else None,
             critic=CriticAgent(router=Router()) if critique else None,
             profile=result,
         )
@@ -234,7 +238,7 @@ def ask(
 
     saved: list[str] = []
     if chart and answer.frame is not None:
-        saved = _draw(answer, card, out, dark=dark)
+        saved = _draw(answer, card, out, dark=dark, status=status)
     elif chart:
         errors.print("[yellow]nothing to chart: the answer is a single value[/]")
 
@@ -268,59 +272,23 @@ def ask(
     _render_answer(answer, show_code=show_code, narrative=story)
 
 
-def _draw(answer: Answer, card: Any, out: Path, *, dark: bool, both: bool = False) -> list[str]:
-    """Choose a chart, render both forms, and record where they came from.
-
-    ``both`` also renders the opposite colour mode. A report is written once and
-    read later, on a machine whose dark-mode setting nobody knew at the time, so
-    a figure baked in one mode lands on a page in the other. Re-rendering costs
-    a second matplotlib pass against an LLM call that already dominates the run.
-    """
-    from insightsmith.viz.render import render_html, render_png
-
-    frame = answer.frame
-    if frame is None:  # pragma: no cover - guarded by the caller
-        return []
-    try:
-        spec = VizAgent(router=Router()).choose(frame, answer.question, card)
-    except (InsightsmithError, ValueError) as exc:
-        errors.print(f"[yellow]no chart drawn: {escape(str(exc))}[/]")
-        return []
-
-    mode = "dark" if dark else "light"
-    store = ArtifactStore(out)
-    meta = {
-        "title": spec.title or answer.question,
-        "question": answer.question,
-        "card_hash": card.hash if card is not None else "",
-        "code": answer.code,
-    }
-    stem = spec.title or answer.question
-    try:
-        png = store.write_bytes(f"{stem}.png", render_png(spec, frame, mode=mode), **meta)
-        html = store.write_text(f"{stem}.html", render_html(spec, frame, mode=mode), **meta)
-        paths = [str(png.path), str(html.path)]
-        if both:
-            other = "light" if dark else "dark"
-            # Budget for the suffix before the name is cut, or a long title
-            # loses the "-dark" and collides with the light file it names.
-            room = slugify(stem, limit=MAX_SLUG - len(other) - 1)
-            flipped = store.write_bytes(
-                f"{room}-{other}.png", render_png(spec, frame, mode=other), **meta
-            )
-            paths.append(str(flipped.path))
-    except (InsightsmithError, ValueError, OSError) as exc:
-        errors.print(f"[yellow]no chart drawn: {escape(str(exc))}[/]")
-        return []
-
-    console.print(f"[green]chart[/] {spec.form.value} · saved {png.path} and {html.path.name}")
-    return paths
+def _draw(
+    answer: Answer,
+    card: Any,
+    out: Path,
+    *,
+    dark: bool,
+    both: bool = False,
+    status: Console = console,
+) -> list[str]:
+    """:func:`~insightsmith.viz.draw.draw`, saying problems on stderr."""
+    return draw(answer, card, out, dark=dark, both=both, status=status, warn=errors)
 
 
-def _confirm(code: str) -> bool:
+def _confirm(code: str, *, out: Console = console) -> bool:
     """The human-in-the-loop layer from §7, shown before anything runs."""
-    console.print(Panel(escape(code), title="about to run", expand=False))
-    return typer.confirm("Run this?", default=False)
+    out.print(Panel(escape(code), title="about to run", expand=False))
+    return typer.confirm("Run this?", default=False, err=out is errors)
 
 
 def _render_answer(answer: Answer, *, show_code: bool, narrative: str = "") -> None:
@@ -458,7 +426,10 @@ def forge(
     router = Router()
 
     asked = list(questions or [])
-    unanswered: list[str] = []
+    # Two lists, because they mean different things: a failure was attempted,
+    # and an idea beyond -n never was.
+    failed: list[str] = []
+    not_run: list[str] = []
     if not asked:
         console.print(f"[dim]proposing analyses for {escape(path.name)}...[/]")
         try:
@@ -466,7 +437,7 @@ def forge(
         except InsightsmithError as exc:
             _fail(exc)
         asked = [idea.question for idea in proposed[:limit]]
-        unanswered = [idea.question for idea in proposed[limit:]]
+        not_run = [idea.question for idea in proposed[limit:]]
         if not asked:
             _fail("no analyses proposed; pass questions explicitly")
 
@@ -486,7 +457,7 @@ def forge(
             # One question failing is not the run failing. Say so and carry on,
             # or a four-question report is lost to the fifth.
             errors.print(f"[yellow]skipped:[/] {escape(_first_line(exc))}")
-            unanswered.append(question)
+            failed.append(question)
             continue
 
         story = ""
@@ -525,7 +496,9 @@ def forge(
         source=path,
         profile=profile_result,
         findings=findings,
-        unanswered=unanswered,
+        unanswered=not_run,
+        failed=failed,
+        limit=limit if not_run else None,
         card_hash=getattr(card, "hash", ""),
         engine=chosen.value,
         models=router.resolved,
@@ -535,7 +508,8 @@ def forge(
     console.print()
     console.print(
         f"[green]forged[/] {len(findings)} finding(s) from {escape(path.name)}"
-        + (f", {len(unanswered)} left unrun" if unanswered else "")
+        + (f", {len(failed)} could not be answered" if failed else "")
+        + (f", {len(not_run)} not attempted (beyond -n {limit})" if not_run else "")
     )
     for line in written:
         console.print(f"  {line}")
@@ -697,7 +671,7 @@ def init(
     _report_reachable()
 
 
-def _configured() -> Config:
+def _configured(status: Console = console) -> Config:
     """Load configuration, writing a default file the first time there is none.
 
     The alternative was telling every new user where the file goes and leaving
@@ -710,7 +684,7 @@ def _configured() -> Config:
     except InsightsmithError:
         return load_config()
     if created:
-        console.print(f"[dim]created {path}[/]")
+        status.print(f"[dim]created {path}[/]")
     return load_config()
 
 

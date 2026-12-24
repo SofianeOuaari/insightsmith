@@ -22,7 +22,7 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.profiling import ColumnProfile, Profile
-from insightsmith.profiling.pii import is_sensitive_column, mask_value
+from insightsmith.profiling.pii import is_sensitive_column, mask_text, mask_value
 from insightsmith.profiling.schema import SemanticType
 
 __all__ = ["DEFAULT_EXAMPLES", "MAX_CARD_BYTES", "DatasetCard", "build_card"]
@@ -127,7 +127,7 @@ def build_card(
         n_rows=result.n_rows,
         n_columns=result.n_columns,
         estimated=result.estimated,
-        columns=[_column_entry(c) for c in result.columns],
+        columns=[_column_entry(c, masked_kinds) for c in result.columns],
         quality=[
             {"column": issue.column or "", "issue": issue.kind, "detail": issue.message}
             for issue in result.issues
@@ -146,7 +146,7 @@ def build_card(
     return card
 
 
-def _column_entry(column: ColumnProfile) -> dict[str, Any]:
+def _column_entry(column: ColumnProfile, masked_kinds: set[str]) -> dict[str, Any]:
     """One compact line per column. Verbosity here is what blows the budget."""
     entry: dict[str, Any] = {
         "name": column.name,
@@ -176,10 +176,17 @@ def _column_entry(column: ColumnProfile) -> dict[str, Any]:
         if is_sensitive_column(column.name):
             entry["top"] = "<redacted>"
         else:
-            entry["top"] = [
-                {"value": _shorten(value), "n": count}
-                for value, count in column.categorical.top[:_MAX_TOP_VALUES]
-            ]
+            # The name is no proof: a column called `contact` can hold emails.
+            # One value that masks as contact data or a card number says what the
+            # rest are, so the whole list goes, not only the values that matched.
+            found: set[str] = set()
+            top = []
+            for value, count in column.categorical.top[:_MAX_TOP_VALUES]:
+                masked, kinds = mask_text(str(value))
+                found |= kinds
+                top.append({"value": _shorten(masked), "n": count})
+            masked_kinds.update(found)
+            entry["top"] = "<redacted>" if found & {"email", "phone", "card"} else top
     elif column.text is not None:
         entry["length"] = [column.text.min_length, column.text.max_length]
     return entry

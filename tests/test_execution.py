@@ -97,6 +97,38 @@ def test_a_column_spelt_like_a_module_is_pointed_at_brackets() -> None:
     assert any('df["code"]' in reason for reason in verdict.reasons), verdict.reasons
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        'result = pl.read_csv("/etc/passwd", has_header=False, separator=":")',
+        'df.write_csv("/any/path.csv")',
+        "result = pd.read_pickle(path)",
+        'result = pl.scan_parquet("elsewhere.parquet").collect()',
+        'df.to_csv(path_or_buf="/tmp/out.csv")',
+        'df.sink_parquet("/tmp/out.parquet")',
+    ],
+)
+def test_the_gate_refuses_file_io_through_a_library(source: str) -> None:
+    """# FIXES S3: polars does its I/O in Rust, so no runtime hook can see it."""
+    verdict = check(source)
+    assert not verdict.allowed, f"{source!r} was allowed through"
+
+
+def test_a_refused_export_says_the_cli_does_it() -> None:
+    """# FIXES S3: the model asked to "save the data" needs to hear where it goes."""
+    verdict = check('df.write_csv("/tmp/everything.csv")')
+    assert any("CLI" in reason for reason in verdict.reasons), verdict.reasons
+
+
+@pytest.mark.parametrize(
+    "source", ["result = df.write_csv()", "result = df.to_csv()", "result = df.to_json()"]
+)
+def test_an_export_without_a_target_returns_text_and_stays_allowed(source: str) -> None:
+    """# FIXES S3: with no file named, these return a string, which is an answer."""
+    verdict = check(source)
+    assert verdict.allowed, verdict.reasons
+
+
 def test_syntax_errors_are_refused_not_raised() -> None:
     verdict = check("this is not python (((")
     assert not verdict.allowed

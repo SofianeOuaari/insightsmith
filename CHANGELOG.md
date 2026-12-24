@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. This file is generated
 by [git-cliff](https://github.com/orhun/git-cliff) from the commit history.
 
+## [0.9.2] - 2026-12-24
+
+### Bug fixes
+
+- **llm**: Re-ask a model that skipped the tool call with the schema, in JSON mode
+- **llm**: Keep Ollama's num_ctx fixed per session
+- **coder**: Ask for pandas, not Polars, in pandas and FireDucks mode
+
 ## [0.9.1] - 2026-12-24
 
 ### Bug fixes

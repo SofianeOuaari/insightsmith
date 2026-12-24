@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. This file is generated
 by [git-cliff](https://github.com/orhun/git-cliff) from the commit history.
 
+## [0.9.3] - 2026-12-24
+
+### Bug fixes
+
+- **knowledge**: Make three recipes run on data loaded from a CSV
+
+### Continuous integration
+
+- Run the macOS tests on Python 3.10 and 3.13 only
+
+### Testing
+
+- **knowledge**: Guard recipe routing with labelled questions
+
 ## [0.9.2] - 2026-12-24
 
 ### Bug fixes

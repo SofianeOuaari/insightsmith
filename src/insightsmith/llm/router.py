@@ -171,14 +171,19 @@ class Router:
             if salvaged is not None:
                 return salvaged
 
+        # A tool-calling model only gets here when the tool call did not come.
+        # Re-asked with the same messages it answers in prose again, so it is
+        # asked the way a JSON-mode model is: the schema it owes, in JSON mode,
+        # which also turns Ollama's thinking off.
+        fallback = route.strategy is Strategy.TOOL_CALLING and schema is not None
         conversation = list(messages)
-        if route.strategy is not Strategy.TOOL_CALLING:
+        if route.strategy is not Strategy.TOOL_CALLING or fallback:
             conversation = [_json_instruction(schema), *conversation]
 
         last_error = "no attempt made"
         for _ in range(max(1, retries)):
             options: dict[str, Any] = {}
-            if route.strategy is Strategy.JSON_MODE:
+            if route.strategy is Strategy.JSON_MODE or fallback:
                 options["json_mode"] = True
             completion = route.provider.chat(route.model, conversation, **options)
             self._charge(completion)

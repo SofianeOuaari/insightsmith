@@ -8,6 +8,7 @@ dependency either, since httpx ships the mock transport.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ import pytest
 
 from insightsmith.config import config_path, ensure_config, load_config
 from insightsmith.errors import BudgetError, ConfigError, ProviderError
-from insightsmith.llm.base import Capabilities, Message, Usage
+from insightsmith.llm.base import Capabilities, Completion, Message, Usage
 from insightsmith.llm.ollama import OllamaProvider
 from insightsmith.llm.openai_compat import BACKENDS, OpenAICompatProvider
 from insightsmith.llm.registry import build_provider, is_local_model, split_model
@@ -879,3 +880,46 @@ def test_a_timeout_is_never_retried(monkeypatch) -> None:
     with pytest.raises(ProviderError, match="no reply"):
         provider.chat("llama3.2:3b", [Message(role="user", content="go")])
     assert calls == ["chat"]
+
+
+class _ProseUntilJsonMode:
+    """A tool-calling model that ignores the tool, and answers in JSON only when
+    asked in JSON mode, the way qwen3.6 did."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[list[Message], dict[str, Any]]] = []
+
+    def capabilities(self, model: str) -> Capabilities:
+        return Capabilities(context_window=8192, tool_calling=True, json_mode=True)
+
+    def chat(
+        self,
+        model: str,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[dict[str, Any]] | None = None,
+        **options: Any,
+    ) -> Completion:
+        self.requests.append((list(messages), {"tools": tools, **options}))
+        if options.get("json_mode"):
+            return Completion(text='{"question": "why", "effort": 2}', model=model)
+        return Completion(text="Let me think about which question matters most here.", model=model)
+
+
+def test_a_tool_call_that_never_comes_is_re_asked_in_json_mode_with_the_schema(
+    tmp_path: Path,
+) -> None:
+    """# FIXES R1: the fallback re-sent the same messages without the tool, the schema
+    or JSON mode, so the model answered in prose again."""
+    provider = _ProseUntilJsonMode()
+    router = _router(tmp_path, '[roles]\nplanner = "ollama/qwen3:8b"\n', provider)
+    schema = {"type": "object", "properties": {"question": {"type": "string"}}}
+
+    result = router.structured("planner", [Message(role="user", content="go")], schema=schema)
+
+    assert result == {"question": "why", "effort": 2}
+    fallback_messages, fallback_options = provider.requests[1]
+    assert fallback_options.get("json_mode") is True
+    assert fallback_options.get("tools") is None
+    assert fallback_messages[0].role == "system"
+    assert json.dumps(schema, indent=2) in fallback_messages[0].content

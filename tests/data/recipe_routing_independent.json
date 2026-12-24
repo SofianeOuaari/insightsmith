@@ -1,0 +1,920 @@
+[
+  {
+    "id": "X001",
+    "q": "What's the total cost for each ward?",
+    "accept": [
+      1
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X002",
+    "q": "total amount by store",
+    "accept": [
+      1
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X003",
+    "q": "Sum of bonus broken down by department",
+    "accept": [
+      1
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X004",
+    "q": "How many pages were viewed in total in each country?",
+    "accept": [
+      1
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X005",
+    "q": "avg length of stay per doctor?",
+    "accept": [
+      2
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X006",
+    "q": "What is the median price of items in each department?",
+    "accept": [
+      2
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X007",
+    "q": "Average salary across roles",
+    "accept": [
+      2
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X008",
+    "q": "How long do sessions last on average, split by device?",
+    "accept": [
+      2
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X009",
+    "q": "What's the cost per day of stay for each insurance type, i.e. total cost divided by total length of stay?",
+    "accept": [
+      3
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X010",
+    "q": "amount per unit sold by department (sum of amount / sum of units)",
+    "accept": [
+      3
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X011",
+    "q": "For each office, how big is the bonus pool relative to the salary bill? (total bonus / total salary)",
+    "accept": [
+      3
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X012",
+    "q": "seconds per page by referrer - total duration_sec over total pages_viewed",
+    "accept": [
+      3
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X013",
+    "q": "Show the 10 most expensive individual visits",
+    "accept": [
+      4
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X014",
+    "q": "top 5 single sales by amount",
+    "accept": [
+      4
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X015",
+    "q": "Which 3 employees earn the highest salaries? list them",
+    "accept": [
+      4
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X016",
+    "q": "list the 20 longest sessions",
+    "accept": [
+      4
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X017",
+    "q": "Is patient age correlated with length of stay?",
+    "accept": [
+      5
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X018",
+    "q": "correlation between price and units",
+    "accept": [
+      5
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X019",
+    "q": "How strongly do years_experience and salary move together?",
+    "accept": [
+      5
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X020",
+    "q": "What's the Pearson correlation of pages viewed vs session duration?",
+    "accept": [
+      5
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X021",
+    "q": "How many visits were there per insurance type?",
+    "accept": [
+      6
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X022",
+    "q": "number of sales in each department, with the percentage of all sales each represents",
+    "accept": [
+      6,
+      11
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X023",
+    "q": "headcount by office",
+    "accept": [
+      6
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X024",
+    "q": "Break down sessions by device: counts and shares",
+    "accept": [
+      6
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X025",
+    "q": "Total cost month by month",
+    "accept": [
+      7
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X026",
+    "q": "weekly trend of sales amount",
+    "accept": [
+      7
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X027",
+    "q": "How many people were hired each quarter over time?",
+    "accept": [
+      7
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X028",
+    "q": "Show the number of conversions per month as a time series",
+    "accept": [
+      7
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X029",
+    "q": "Compare the average cost of readmitted vs non-readmitted visits",
+    "accept": [
+      8,
+      2
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X030",
+    "q": "Do promo sales have a bigger average amount than non-promo ones?",
+    "accept": [
+      8,
+      2
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X031",
+    "q": "mean performance_score: people who left versus people who stayed",
+    "accept": [
+      8,
+      2
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X032",
+    "q": "converted vs non-converted sessions - how do average pages viewed compare?",
+    "accept": [
+      8,
+      2
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X033",
+    "q": "How many unique patients did each doctor see?",
+    "accept": [
+      9
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X034",
+    "q": "number of distinct items sold per store",
+    "accept": [
+      9
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X035",
+    "q": "How many different roles are there in each department?",
+    "accept": [
+      9
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X036",
+    "q": "unique users by country",
+    "accept": [
+      9
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X037",
+    "q": "For patients aged 65 and over, what's the average length of stay in each ward?",
+    "accept": [
+      10,
+      2
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X038",
+    "q": "What was the total amount from promo sales in the Grocery department?",
+    "accept": [
+      10
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X039",
+    "q": "average bonus by office, only counting employees with more than 10 years of experience",
+    "accept": [
+      10,
+      2
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X040",
+    "q": "Among mobile sessions from Germany, what's the median duration?",
+    "accept": [
+      10
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X041",
+    "q": "What percentage of total cost does each ward account for?",
+    "accept": [
+      11
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X042",
+    "q": "share of total amount by store",
+    "accept": [
+      11
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X043",
+    "q": "What fraction of the overall salary spend goes to each department?",
+    "accept": [
+      11
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X044",
+    "q": "each referrer's contribution to total pages viewed, in percent",
+    "accept": [
+      11
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X045",
+    "q": "Which columns have missing values, and how many in each?",
+    "accept": [
+      12
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X046",
+    "q": "null count for every column",
+    "accept": [
+      12
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X047",
+    "q": "Data quality check: how much is missing in each field?",
+    "accept": [
+      12
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X048",
+    "q": "percentage of empty values per column in the sessions table",
+    "accept": [
+      12
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X049",
+    "q": "Are there any outliers in length_of_stay?",
+    "accept": [
+      13
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X050",
+    "q": "flag sale amounts that are unusually large",
+    "accept": [
+      13
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X051",
+    "q": "Find salaries that are abnormally high or low compared with everyone else",
+    "accept": [
+      13
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X052",
+    "q": "any anomalous session durations? use the IQR rule",
+    "accept": [
+      13
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X053",
+    "q": "cross-tab of ward and insurance_type",
+    "accept": [
+      14
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X054",
+    "q": "Make a table with stores as rows and departments as columns showing how many sales fall in each cell",
+    "accept": [
+      14,
+      20
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X055",
+    "q": "count of employees for every office/role pair",
+    "accept": [
+      14,
+      20
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X056",
+    "q": "contingency table of device versus referrer",
+    "accept": [
+      14
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X057",
+    "q": "Month-over-month change in the number of visits",
+    "accept": [
+      15
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X058",
+    "q": "How much did total amount grow or shrink from each week to the next?",
+    "accept": [
+      15
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X059",
+    "q": "year over year % change in hires",
+    "accept": [
+      15
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X060",
+    "q": "quarterly growth in sessions, each quarter vs the previous one",
+    "accept": [
+      15
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X061",
+    "q": "readmission rate by ward",
+    "accept": [
+      16
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X062",
+    "q": "What share of sales in each store were on promo?",
+    "accept": [
+      16
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X063",
+    "q": "attrition rate per department (left_company = Yes)",
+    "accept": [
+      16
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X064",
+    "q": "conversion rate for each referrer",
+    "accept": [
+      16
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X065",
+    "q": "Top 5 doctors by total cost",
+    "accept": [
+      17
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X066",
+    "q": "which 3 items brought in the most amount overall?",
+    "accept": [
+      17
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X067",
+    "q": "bottom 3 offices by average performance score",
+    "accept": [
+      17
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X068",
+    "q": "top 10 countries by number of sessions",
+    "accept": [
+      17
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X069",
+    "q": "average cost by age band (0-17, 18-39, 40-64, 65+)",
+    "accept": [
+      18
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X070",
+    "q": "Total units sold in price ranges: under 10, 10 to 50, over 50",
+    "accept": [
+      18
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X071",
+    "q": "mean salary with years_experience grouped into 5-year buckets",
+    "accept": [
+      18
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X072",
+    "q": "Conversion rate for sessions binned by pages viewed (1, 2-5, 6-10, more than 10)",
+    "accept": [
+      18,
+      16
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X073",
+    "q": "What does the distribution of wait times look like?",
+    "accept": [
+      19
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X074",
+    "q": "histogram of sale amounts",
+    "accept": [
+      19
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X075",
+    "q": "salary spread - quartiles and range",
+    "accept": [
+      19,
+      26
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X076",
+    "q": "how are session durations distributed? show the percentiles",
+    "accept": [
+      19
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X077",
+    "q": "average length of stay by ward and insurance type",
+    "accept": [
+      20
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X078",
+    "q": "total amount for each store and department combination",
+    "accept": [
+      20,
+      14
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X079",
+    "q": "median salary split by department and role",
+    "accept": [
+      20
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X080",
+    "q": "mean pages viewed for every country and device pair",
+    "accept": [
+      20
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X081",
+    "q": "Which insurance type is most common in each ward?",
+    "accept": [
+      21
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X082",
+    "q": "most frequently sold item at each store",
+    "accept": [
+      21
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X083",
+    "q": "the most common role in each office",
+    "accept": [
+      21
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X084",
+    "q": "For each country, which referrer shows up most often?",
+    "accept": [
+      21
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X085",
+    "q": "Does insurance type affect how long patients stay?",
+    "accept": [
+      22
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X086",
+    "q": "How does running a promo influence the number of units per sale?",
+    "accept": [
+      22,
+      8
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X087",
+    "q": "Does years of experience have an impact on performance score?",
+    "accept": [
+      22,
+      5
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X088",
+    "q": "what effect does device have on whether a session converts?",
+    "accept": [
+      22,
+      16
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X089",
+    "q": "Is the difference in wait_minutes between readmitted and non-readmitted patients statistically significant?",
+    "accept": [
+      23
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X090",
+    "q": "t-test on amount: promo vs no promo",
+    "accept": [
+      23
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X091",
+    "q": "Do people who left have significantly lower salaries than those who stayed? give me a p-value",
+    "accept": [
+      23
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X092",
+    "q": "Is the gap in session duration between converted and non-converted sessions significant or just noise?",
+    "accept": [
+      23
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X093",
+    "q": "How many visits are in the data?",
+    "accept": [
+      24
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X094",
+    "q": "total units sold",
+    "accept": [
+      24
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X095",
+    "q": "What's the median bonus across all employees?",
+    "accept": [
+      24
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X096",
+    "q": "how many distinct user_id values are there?",
+    "accept": [
+      24
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X097",
+    "q": "Which ward has the longest average wait?",
+    "accept": [
+      25,
+      17
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X098",
+    "q": "Which cashier rang up the most in total amount?",
+    "accept": [
+      25,
+      17
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X099",
+    "q": "which department has the lowest average salary",
+    "accept": [
+      25,
+      17
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X100",
+    "q": "Which country has the highest conversion rate?",
+    "accept": [
+      25,
+      16
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X101",
+    "q": "min, mean and max cost",
+    "accept": [
+      26
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X102",
+    "q": "Give me the mean and the median price",
+    "accept": [
+      26
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X103",
+    "q": "mean, median and standard deviation of salary for each department",
+    "accept": [
+      26,
+      2
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X104",
+    "q": "summary stats (min/avg/max) of pages viewed per device",
+    "accept": [
+      26,
+      2
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X105",
+    "q": "What percentage of visits had a wait over 60 minutes?",
+    "accept": [
+      27
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X106",
+    "q": "What fraction of all sales used a promo?",
+    "accept": [
+      27
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X107",
+    "q": "share of employees with a performance score below 3",
+    "accept": [
+      27
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X108",
+    "q": "what percent of sessions have no referrer recorded?",
+    "accept": [
+      27,
+      12
+    ],
+    "dataset": "web"
+  },
+  {
+    "id": "X109",
+    "q": "How did total cost change from Q1 to Q2 for each ward?",
+    "accept": [
+      28
+    ],
+    "dataset": "hospital"
+  },
+  {
+    "id": "X110",
+    "q": "growth in amount between January and February, by store",
+    "accept": [
+      28
+    ],
+    "dataset": "retail"
+  },
+  {
+    "id": "X111",
+    "q": "Compare the number of hires in 2022 and 2023 for each department",
+    "accept": [
+      28
+    ],
+    "dataset": "hr"
+  },
+  {
+    "id": "X112",
+    "q": "percent change in sessions from March to April per country",
+    "accept": [
+      28
+    ],
+    "dataset": "web"
+  }
+]

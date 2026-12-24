@@ -686,3 +686,12 @@ def test_ollama_host_is_read_the_way_ollama_reads_it(given: str, expected: str) 
     assert isinstance(from_env, OllamaProvider) and isinstance(from_config, OllamaProvider)
     assert from_env.host == expected
     assert from_config.host == expected
+
+
+def test_local_only_at_the_top_level_is_honoured(tmp_path: Path) -> None:
+    """# FIXES P1: the README put it there, and a privacy switch must not be ignored."""
+    path = tmp_path / "config.toml"
+    path.write_text('local_only = true\n\n[roles]\ncoder = "openai/gpt-4o"\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="local_only"):
+        load_config(path, environ={})

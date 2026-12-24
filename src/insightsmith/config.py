@@ -164,6 +164,10 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         max_usd_per_session=float(raw_budget.get("max_usd_per_session", 0.50)),
         local_only=bool(raw_budget.get("local_only", False)),
     )
+    # Any one of the three places turns it on. The README showed it at the top
+    # level, and a privacy switch written where the docs said must not be ignored.
+    if bool(payload.get("local_only", False)):
+        budget.local_only = True
     if env.get("INSIGHTSMITH_LOCAL_ONLY", "").lower() in {"1", "true", "yes"}:
         budget.local_only = True
 

@@ -186,15 +186,20 @@ ismith models        # which model answers as coder, critic, narrator
 `~/.insightsmith/config.toml`, written on first run and commented.
 
 ```toml
-local_only = true          # a remote model becomes a hard error
 engine = "polars"          # polars | pandas | fireducks
 
 [roles]
-ideation = "ollama/qwen3:8b"
-coder    = "ollama/qwen3:8b"
-critic   = "ollama/qwen3:8b"
-narrator = "ollama/qwen3:8b"
+planner = "ollama/qwen3:8b"   # ideas and plans
+coder   = "ollama/qwen3:8b"
+critic  = "ollama/qwen3:8b"
+cheap   = "ollama/qwen3:8b"   # the narrator and other short replies
+
+[budget]
+local_only = true          # a remote model becomes a hard error
 ```
+
+Top-level keys come before the first `[table]`, as TOML requires.
+`INSIGHTSMITH_LOCAL_ONLY=1` turns `local_only` on from the environment.
 
 ## As a library
 

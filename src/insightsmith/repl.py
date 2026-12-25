@@ -185,7 +185,11 @@ def _answer(question: str, state: SessionState, *, console: Console, router: Rou
             console.print(Panel(str(exc), border_style="red", box=ROUNDED, title="failed"))
             return
         story = NarratorAgent(router=router).narrate(
-            question, frame=answer.frame, value=answer.value, critique=answer.critique
+            question,
+            frame=answer.frame,
+            value=answer.value,
+            critique=answer.critique,
+            refused=answer.refused,
         )
 
     index = len(state.turns) + 1

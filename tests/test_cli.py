@@ -708,6 +708,48 @@ def test_ask_json_with_approve_prints_nothing_but_the_json(tmp_path: Path, monke
     assert "Run this?" in result.stderr and "about to run" in result.stderr
 
 
+def test_ask_tells_the_narrator_an_attempt_was_refused(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q5
+    import httpx
+
+    from insightsmith.agents.narrator import NarratorAgent
+    from insightsmith.llm.ollama import OllamaProvider
+
+    replies = [
+        json.dumps({"code": "import os\nresult = os.listdir('.')"}),
+        json.dumps({"code": "result = []"}),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "show" in str(request.url):
+            return httpx.Response(
+                200,
+                json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
+            )
+        body = replies.pop(0) if len(replies) > 1 else replies[0]
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    seen: dict[str, object] = {}
+
+    def narrate(self: NarratorAgent, question: str, **kwargs: object) -> str:
+        seen.update(kwargs)
+        return "could not be answered"
+
+    monkeypatch.setattr(NarratorAgent, "narrate", narrate)
+    data = _ask_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["ask", str(data), "which files are here?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert seen["refused"] is True
+
+
 def test_a_count_of_eight_still_implies_ideas(tmp_path: Path, monkeypatch) -> None:
     """# FIXES B9: -n 8 equalled the default, so it was taken as no request at all."""
     client = _stub_ideas_provider(monkeypatch)

@@ -82,13 +82,20 @@ class NarratorAgent(Agent):
         frame: pl.DataFrame | None = None,
         value: Any = None,
         critique: Critique | None = None,
+        refused: bool = False,
     ) -> str:
         """One paragraph, or an empty string if there is nothing to say.
+
+        ``refused`` says the sandbox turned down an earlier attempt. An empty
+        result after that is the refusal showing, not a property of the data.
 
         Never raises. A narration is a courtesy on top of an answer the reader
         already has, so failing to produce one must not cost them the answer.
         """
-        body = _describe(question, frame, value, critique, self.max_rows)
+        if refused and _empty(frame, value):
+            body = _refusal(question)
+        else:
+            body = _describe(question, frame, value, critique, self.max_rows)
         if not body:
             return ""
         try:
@@ -117,6 +124,33 @@ def readable(value: Any) -> str:
     if isinstance(value, int):
         return f"{value:,}"
     return str(value)
+
+
+def _empty(frame: pl.DataFrame | None, value: Any) -> bool:
+    """No rows, or an empty list, dict or string where a value should be."""
+    if frame is not None:
+        return frame.height == 0
+    return isinstance(value, (list, tuple, dict, set, str)) and len(value) == 0
+
+
+def _refusal(question: str) -> str:
+    """The prompt when the result is empty because the sandbox said no.
+
+    Asked to list files, the gate refused ``os``, the next attempt returned
+    ``[]``, and the narration said "no files found". The data never said that.
+    """
+    return "\n".join(
+        [
+            f"Question: {question}",
+            "",
+            "Result: empty. The sandbox refused an earlier attempt, because answering "
+            "needed something it does not allow, such as reading files or the system. "
+            "The empty result comes from that refusal and says nothing about the data.",
+            "",
+            "Say that the question could not be answered inside the sandbox. Do not "
+            "interpret the empty result.",
+        ]
+    )
 
 
 def _describe(

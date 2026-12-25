@@ -218,6 +218,11 @@ class Answer:
             return f"{self.frame.height} rows x {self.frame.width} columns"
         return f"{self.value!r}"
 
+    @property
+    def refused(self) -> bool:
+        """Whether the sandbox turned down any attempt on the way to this answer."""
+        return any(attempt.refused for attempt in self.attempts)
+
 
 @dataclass(slots=True)
 class CoderAgent(Agent):

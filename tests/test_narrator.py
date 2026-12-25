@@ -122,6 +122,31 @@ def test_nothing_to_narrate_asks_nothing(tmp_path: Path) -> None:
     assert prompts == []
 
 
+def test_an_empty_result_after_a_refusal_is_not_a_finding(tmp_path: Path) -> None:
+    # FIXES Q5
+    """The gate refused os, the model returned [], and "no files found" was false."""
+    agent, prompts = _narrator(tmp_path, json.dumps({"headline": "h", "detail": "d"}))
+
+    agent.narrate("which files are in the folder?", value=[], refused=True)
+    agent.narrate("which files are in the folder?", frame=pl.DataFrame({"k": []}), refused=True)
+
+    for prompt in prompts:
+        assert "refused" in prompt
+        assert "could not be answered inside the sandbox" in prompt
+        assert "Say what this shows" not in prompt
+    assert len(prompts) == 2
+
+
+def test_an_empty_result_without_a_refusal_is_narrated_as_before(tmp_path: Path) -> None:
+    # FIXES Q5
+    agent, prompts = _narrator(tmp_path, json.dumps({"headline": "h", "detail": "d"}))
+
+    agent.narrate("which orders were returned?", value=[])
+
+    assert "refused" not in prompts[0]
+    assert "Say what this shows" in prompts[0]
+
+
 def test_a_narration_that_fails_costs_the_reader_nothing(tmp_path: Path) -> None:
     """It is a courtesy on top of an answer they already have."""
     agent, _ = _narrator(tmp_path, "not json at all")

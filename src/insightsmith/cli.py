@@ -247,7 +247,11 @@ def ask(
     story = ""
     if narrate:
         story = NarratorAgent(router=Router()).narrate(
-            question, frame=answer.frame, value=answer.value, critique=answer.critique
+            question,
+            frame=answer.frame,
+            value=answer.value,
+            critique=answer.critique,
+            refused=answer.refused,
         )
 
     if as_json:
@@ -463,7 +467,11 @@ def forge(
         story = ""
         if narrate:
             story = NarratorAgent(router=router).narrate(
-                question, frame=answer.frame, value=answer.value, critique=answer.critique
+                question,
+                frame=answer.frame,
+                value=answer.value,
+                critique=answer.critique,
+                refused=answer.refused,
             )
         png = chart_html = png_flipped = None
         if chart and answer.frame is not None:

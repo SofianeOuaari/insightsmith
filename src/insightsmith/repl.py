@@ -88,8 +88,13 @@ def run(
     console: Console,
     router: Router | None = None,
     read: Callable[[str], str] | None = None,
+    confirm: Callable[[str], bool] | None = None,
 ) -> None:
-    """The loop. ``read`` is injected so tests drive it without a terminal."""
+    """The loop. ``read`` is injected so tests drive it without a terminal.
+
+    ``confirm`` is shown every snippet before it runs and returns whether to run
+    it: ``chat --approve`` passes the same prompt ``ask --approve`` uses.
+    """
     router = router or Router()
     ask_line = read or _reader(state)
     console.print(_banner(state))
@@ -106,7 +111,7 @@ def run(
             if _command(line, state, console=console, router=router) is False:
                 return
             continue
-        _answer(line, state, console=console, router=router)
+        _answer(line, state, console=console, router=router, confirm=confirm)
 
 
 def _reader(state: SessionState) -> Callable[[str], str]:
@@ -169,14 +174,32 @@ def _banner(state: SessionState) -> Panel:
     )
 
 
-def _answer(question: str, state: SessionState, *, console: Console, router: Router) -> None:
+def _answer(
+    question: str,
+    state: SessionState,
+    *,
+    console: Console,
+    router: Router,
+    confirm: Callable[[str], bool] | None = None,
+) -> None:
     """One turn: ask, run, critique, narrate, remember."""
-    with console.status("[dim]thinking...[/]", spinner="dots"):
+    with console.status("[dim]thinking...[/]", spinner="dots") as status:
+
+        def ask_first(code: str) -> bool:
+            # The spinner redraws its line and would write over the prompt.
+            status.stop()
+            try:
+                return confirm(code) if confirm is not None else True
+            finally:
+                status.start()
+
         try:
             answer = CoderAgent(router=router, engine=state.engine).answer(
                 state.card,
                 state.frame,
                 question,
+                approve=confirm is not None,
+                on_code=ask_first if confirm is not None else None,
                 critic=CriticAgent(router=router) if state.critique else None,
                 profile=state.profile,
                 context=state.context(),

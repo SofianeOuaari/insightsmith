@@ -854,6 +854,43 @@ def test_ask_skips_the_warm_up_when_the_model_is_loaded(tmp_path: Path, monkeypa
     assert "loading" not in result.stderr
 
 
+def test_forge_with_approve_runs_nothing_the_user_declines(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q12
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+    ran: list[str] = []
+    monkeypatch.setattr("insightsmith.agents.coder.run", lambda code, *a, **k: ran.append(code))
+
+    result = runner.invoke(
+        app,
+        ["forge", str(data), "total revenue?", "--approve", "--out", str(tmp_path / "out")],
+        input="n\n",
+    )
+    client.close()
+
+    assert ran == []
+    assert "about to run" in result.output
+    assert result.exit_code == 1, "every question was declined, so there is nothing to report"
+
+
+def test_chat_with_approve_asks_before_running(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q12
+    data = _ask_fixture(tmp_path, monkeypatch)
+    client = _stub_coder(monkeypatch, "result = 1")
+    seen: dict[str, object] = {}
+    monkeypatch.setattr("insightsmith.cli.repl.run", lambda state, **kwargs: seen.update(kwargs))
+
+    result = runner.invoke(app, ["chat", str(data), "--approve"])
+    assert result.exit_code == 0, result.output
+    assert callable(seen["confirm"])
+
+    seen.clear()
+    result = runner.invoke(app, ["chat", str(data)])
+    client.close()
+    assert result.exit_code == 0, result.output
+    assert seen["confirm"] is None, "without --approve nothing asks"
+
+
 def test_a_count_of_eight_still_implies_ideas(tmp_path: Path, monkeypatch) -> None:
     """# FIXES B9: -n 8 equalled the default, so it was taken as no request at all."""
     client = _stub_ideas_provider(monkeypatch)

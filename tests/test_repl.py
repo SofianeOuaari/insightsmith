@@ -205,3 +205,30 @@ def test_chart_on_draws_a_table_answer(state: SessionState, tmp_path: Path, monk
 
     figures = sorted((tmp_path / "insightsmith-out").glob("*.png"))
     assert figures, captured.get()
+
+
+def test_a_declined_snippet_never_runs_in_chat(
+    state: SessionState, tmp_path: Path, monkeypatch
+) -> None:
+    # FIXES Q12
+    router, client = _scripted_router(tmp_path, "result = df")
+    state.critique = False
+    ran: list[str] = []
+    monkeypatch.setattr("insightsmith.agents.coder.run", lambda code, *a, **k: ran.append(code))
+    shown: list[str] = []
+
+    def decline(code: str) -> bool:
+        shown.append(code)
+        return False
+
+    console = Console(width=100, force_terminal=False, no_color=True)
+    with console.capture() as captured:
+        source = iter(["amount by region?", "/exit"])
+        repl.run(
+            state, console=console, router=router, read=lambda _: next(source), confirm=decline
+        )
+    client.close()
+
+    assert shown == ["result = df"]
+    assert ran == [], "a snippet the user declined must not run"
+    assert "not approved" in captured.get()

@@ -412,6 +412,10 @@ def forge(
         bool, typer.Option("--pdf", help="Also print the report to PDF. Needs insightsmith[pdf].")
     ] = False,
     dark: Annotated[bool, typer.Option("--dark", help="Render figures on a dark surface.")] = False,
+    approve: Annotated[
+        bool,
+        typer.Option("--approve", help="Show each snippet and ask before running it."),
+    ] = False,
 ) -> None:
     """Run a full pass over the data and forge it into a report.
 
@@ -461,6 +465,8 @@ def forge(
                 card,
                 sample,
                 question,
+                approve=approve,
+                on_code=partial(_confirm, out=console) if approve else None,
                 critic=CriticAgent(router=router) if critique else None,
                 profile=profile_result,
             )
@@ -625,6 +631,10 @@ def chat(
     show_code: Annotated[
         bool, typer.Option("--code/--no-code", help="Print the code behind each answer.")
     ] = True,
+    approve: Annotated[
+        bool,
+        typer.Option("--approve", help="Show each snippet and ask before running it."),
+    ] = False,
 ) -> None:
     """Ask questions about one file, in a conversation that remembers.
 
@@ -656,7 +666,7 @@ def chat(
         _warm_up(Router(), "coder")
     except InsightsmithError as exc:
         _fail(exc)
-    repl.run(state, console=console)
+    repl.run(state, console=console, confirm=partial(_confirm, out=console) if approve else None)
 
 
 @app.command()

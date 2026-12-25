@@ -223,6 +223,67 @@ def test_a_series_column_that_duplicates_an_axis_is_dropped() -> None:
     assert spec.series is None
 
 
+def test_a_single_row_gets_no_chart() -> None:
+    # FIXES Q7
+    """Drawn, one row was an empty scatter: a number, not a chart."""
+    from insightsmith.viz.render import _arrange
+
+    frame = pl.DataFrame({"region": ["East"], "revenue": [403491.84]})
+
+    assert default_spec(frame) is None
+    assert "single row" in _undrawable(frame)
+    with pytest.raises(ValueError, match="single row"):
+        _arrange(ChartSpec(form=Form.BAR, x="region", y="revenue"), frame)
+
+
+def _cube(regions: int, segments: int) -> pl.DataFrame:
+    rows = [
+        (month, f"region{r}", f"segment{s}", float(month * 10 + r + s))
+        for month in (1, 2, 3)
+        for r in range(regions)
+        for s in range(segments)
+    ]
+    return pl.DataFrame(rows, schema=["month", "region", "segment", "revenue"], orient="row")
+
+
+def test_several_key_columns_get_one_series_per_combination() -> None:
+    # FIXES Q7
+    """One line per segment zig-zagged through every region inside each month."""
+    from insightsmith.viz.render import _arrange, _split
+
+    spec = ChartSpec(form=Form.LINE, x="month", y="revenue", series="segment")
+    arranged, frame = _arrange(spec, _cube(regions=2, segments=2))
+    parts = _split(arranged, _prepare(arranged, frame))
+
+    assert len(parts) == 4
+    for name, part in parts:
+        assert " · " in name
+        assert part["month"].to_list() == [1, 2, 3], f"{name} zig-zags"
+
+
+def test_more_than_eight_combinations_get_no_chart() -> None:
+    # FIXES Q7
+    from insightsmith.viz.render import _arrange
+
+    spec = ChartSpec(form=Form.LINE, x="month", y="revenue", series="segment")
+    with pytest.raises(ValueError, match="9 combinations"):
+        _arrange(spec, _cube(regions=3, segments=3))
+
+
+def test_a_combined_series_renders_in_both_forms() -> None:
+    # FIXES Q7
+    pytest.importorskip("matplotlib")
+    pytest.importorskip("plotly")
+    spec = ChartSpec(form=Form.LINE, x="month", y="revenue")
+    frame = _cube(regions=2, segments=2)
+
+    assert render_png(spec, frame).startswith(b"\x89PNG")
+    # plotly writes the dot as is when orjson is installed, and as \u00b7 when it is not
+    name = "region0 · segment1"
+    html = render_html(spec, frame)
+    assert name in html or json.dumps(name)[1:-1] in html
+
+
 # --------------------------------------------------------------------------- #
 # artifacts
 # --------------------------------------------------------------------------- #

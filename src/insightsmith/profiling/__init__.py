@@ -156,6 +156,12 @@ def _profile(
     return result, sample
 
 
+#: Currency signs that sit in front of (or behind) an amount written as text.
+_CURRENCY: Final = r"[$€£¥]"
+#: A number with optional comma thousands groups, once any currency sign is gone.
+_GROUPED_NUMBER: Final = r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$"
+
+
 def _is_numeric_text(series: pl.Series) -> bool:
     """Whether every value in a text column is really a number.
 
@@ -168,7 +174,11 @@ def _is_numeric_text(series: pl.Series) -> bool:
     values = series.drop_nulls()
     if values.is_empty():
         return False
-    return int(values.str.strip_chars().cast(pl.Float64, strict=False).null_count()) == 0
+    if int(values.str.strip_chars().cast(pl.Float64, strict=False).null_count()) == 0:
+        return True
+    # "$1,234.56": a currency sign and thousands commas around a plain number.
+    amounts = values.str.strip_chars().str.replace_all(_CURRENCY, "")
+    return bool(amounts.str.contains(_GROUPED_NUMBER).all())
 
 
 def _column_profile(frame: pl.DataFrame, schema: ColumnSchema, estimated: bool) -> ColumnProfile:
@@ -192,7 +202,7 @@ def _column_profile(frame: pl.DataFrame, schema: ColumnSchema, estimated: bool) 
         # be summarised; genuine date dtypes are already usable.
         if schema.temporal_format is not None:
             series = series.str.to_datetime(schema.temporal_format, strict=False)
-        out.temporal = temporal_stats(series)
+        out.temporal = temporal_stats(series, schema.temporal_format)
     elif schema.semantic is SemanticType.TEXT:
         out.text = text_stats(series)
     elif schema.semantic in {SemanticType.CATEGORICAL, SemanticType.BOOLEAN}:

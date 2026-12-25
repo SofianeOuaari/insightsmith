@@ -15,7 +15,7 @@ from typing import Any, Final
 
 import httpx
 
-from insightsmith.config import DEFAULT_NUM_CTX
+from insightsmith.config import DEFAULT_NUM_CTX, DEFAULT_OLLAMA_TIMEOUT
 from insightsmith.errors import ProviderError
 from insightsmith.llm.base import Capabilities, Chunk, Completion, Message, ToolCall, Usage
 
@@ -25,7 +25,11 @@ DEFAULT_HOST: Final = "http://localhost:11434"
 _DEFAULT_PORT: Final = 11434
 #: Generous by default: a cold 8B model partially offloaded to CPU is slow to
 #: first token, and a premature timeout looks like a hang to the caller.
-DEFAULT_TIMEOUT: Final = 300.0
+#: ``[ollama] timeout`` changes it.
+DEFAULT_TIMEOUT: Final = DEFAULT_OLLAMA_TIMEOUT
+#: Loading a model gets this many times the request timeout. A 2.7 GB model took
+#: 320 s to load on a busy node, past the 300 s a question is allowed.
+_WARM_UP_FACTOR: Final = 3
 #: Seconds before the one retry of a chat that failed on the server's side. A
 #: 5xx can be transient (gpt-oss once got a 500 from a tool-call parse error
 #: inside Ollama, and it ended the run). A 4xx is the request's fault and fails
@@ -108,18 +112,27 @@ class OllamaProvider:
         payload: dict[str, Any] | None = None,
         *,
         retry_server_error: bool = False,
+        timeout: float | None = None,
     ) -> Any:
-        response = self._send(method, path, payload)
+        response = self._send(method, path, payload, timeout=timeout)
         if retry_server_error and response.status_code >= 500:
             time.sleep(_RETRY_DELAY)
-            response = self._send(method, path, payload)
+            response = self._send(method, path, payload, timeout=timeout)
         if response.status_code >= 400:
             raise ProviderError(f"ollama: HTTP {response.status_code}: {response.text[:200]}")
         return response.json()
 
-    def _send(self, method: str, path: str, payload: dict[str, Any] | None) -> httpx.Response:
+    def _send(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None,
+        *,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        limit = self.timeout if timeout is None else timeout
         try:
-            return self.client.request(method, f"{self.host}{path}", json=payload)
+            return self.client.request(method, f"{self.host}{path}", json=payload, timeout=limit)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise ProviderError(
                 f"ollama: {self.host} is not reachable ({exc}). Is `ollama serve` running?"
@@ -129,9 +142,9 @@ class OllamaProvider:
             # reachable" here sends the user to check a service that is running.
             raise ProviderError(
                 f"ollama: {self.host} accepted the connection but sent no reply within "
-                f"{self.timeout:g}s. The model is likely loading, partially offloaded to CPU, "
-                "or reasoning at length. Try a smaller model, raise the timeout, or see "
-                "`ismith doctor` for what fits this machine."
+                f"{limit:g}s. The model is likely loading, partially offloaded to CPU, "
+                "or reasoning at length. Try a smaller model, raise [ollama] timeout in "
+                "the config, or see `ismith doctor` for what fits this machine."
             ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"ollama: request to {path} failed: {exc}") from exc
@@ -144,6 +157,22 @@ class OllamaProvider:
             body = self._request("POST", "/api/show", {"model": model})
             self._shown[model] = body if isinstance(body, dict) else {}
         return self._shown[model]
+
+    def warm_up(self, model: str) -> None:
+        """Load ``model`` before the first question, under a longer timeout.
+
+        A cold model loads inside the first chat's timeout otherwise, and on a
+        busy machine that load alone can use it up. An empty prompt to
+        ``/api/generate`` loads the model and generates nothing. It asks for the
+        session's ``num_ctx``, because a different one would make the first chat
+        load it again; no ``keep_alive`` is sent, as the chats send none either.
+        """
+        self._request(
+            "POST",
+            "/api/generate",
+            {"model": model, "prompt": "", "stream": False, "options": {"num_ctx": self.num_ctx}},
+            timeout=self.timeout * _WARM_UP_FACTOR,
+        )
 
     def resident(self) -> list[str]:
         """``/api/ps`` — models currently loaded in memory."""
@@ -215,6 +244,16 @@ class OllamaProvider:
     def list_models(self) -> list[str]:
         body = self._request("GET", "/api/tags")
         return sorted(str(m.get("name", "")) for m in (body or {}).get("models", []))
+
+    def size_gb(self, model: str) -> float | None:
+        """``/api/tags`` — the size of the model file, or None if it is not listed."""
+        body = self._request("GET", "/api/tags")
+        wanted = {model, f"{model}:latest"}
+        for entry in (body or {}).get("models", []) if isinstance(body, dict) else []:
+            size = entry.get("size")
+            if str(entry.get("name", "")) in wanted and isinstance(size, int | float) and size > 0:
+                return float(size) / 1e9
+        return None
 
     def chat(
         self,

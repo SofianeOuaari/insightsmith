@@ -22,7 +22,7 @@ from insightsmith.agents.coder import (
     extract_code,
 )
 from insightsmith.config import load_config
-from insightsmith.critique import Verdict
+from insightsmith.critique import Critique, Verdict
 from insightsmith.engine import Engine
 from insightsmith.errors import ProviderError
 from insightsmith.execution.sandbox import Limits
@@ -383,6 +383,25 @@ def test_a_snippet_that_answers_the_wrong_question_is_sent_back(tmp_path: Path, 
     assert answer.critique is not None and answer.critique.verdict is not Verdict.UNSOUND
 
 
+def test_a_non_finite_result_is_sent_back(tmp_path: Path, data) -> None:
+    # FIXES Q13
+    card, frame = data
+    profile, _ = profile_with_sample(sniff(tmp_path / "sales.csv"))
+    agent, prompts = _agent(
+        tmp_path,
+        _code("result = pl.DataFrame({'t': [float('nan')]})"),
+        _code("result = float(df['revenue'].mean())"),
+    )
+    critic = _critic_router(tmp_path, True)
+
+    answer = agent.answer(card, frame, "mean revenue?", critic=critic, profile=profile)
+
+    assert len(prompts) == 2, "a NaN cannot be right, so the coder is asked again"
+    assert "non-finite" in prompts[1]
+    assert "critic rejected" in (answer.attempts[0].error or "")
+    assert answer.frame is None and answer.value is not None
+
+
 def test_statistical_caveats_never_trigger_a_retry(tmp_path: Path, data) -> None:
     """Rewriting the snippet cannot make the data less skewed, so it rides along."""
     card, frame = data
@@ -399,6 +418,48 @@ def test_statistical_caveats_never_trigger_a_retry(tmp_path: Path, data) -> None
     assert answer.critique is not None
     assert "sampled-source" in {c.code for c in answer.critique.caveats}
     assert answer.critique.verdict is Verdict.QUALIFIED
+
+
+def test_the_critic_is_given_the_source_frame(tmp_path: Path, data) -> None:
+    # FIXES Q1
+    """The Pearson/Spearman check needs the source, not only the result."""
+    card, frame = data
+    profile, _ = profile_with_sample(sniff(tmp_path / "sales.csv"))
+    agent, _ = _agent(tmp_path, _code("result = float(df['revenue'].sum())"))
+    seen: dict[str, object] = {}
+
+    class _Recorder:
+        def review(self, **kwargs: object) -> Critique:
+            seen.update(kwargs)
+            return Critique(verdict=Verdict.SOUND)
+
+    agent.answer(card, frame, "total revenue?", critic=_Recorder(), profile=profile)  # type: ignore[arg-type]
+
+    assert seen["source"] is frame
+
+
+def test_a_retry_prompt_does_not_carry_values_from_the_traceback(tmp_path: Path) -> None:
+    # FIXES Q6
+    """A failed cast lists the values it could not convert, emails included."""
+    path = tmp_path / "contacts.csv"
+    emails = ["ada@example.com", "alan@example.com", "grace@example.com"]
+    rows = "\n".join(f"{emails[i % 3]},{i}" for i in range(30))
+    path.write_text(f"contact,spend\n{rows}\n", encoding="utf-8")
+    result, sample = profile_with_sample(sniff(path))
+    card = build_card(result, sample)
+    agent, prompts = _agent(
+        tmp_path,
+        _code("result = df.select(pl.col('contact').cast(pl.Float64)).sum()"),
+        _code("result = float(df['spend'].sum())"),
+    )
+
+    agent.answer(card, sample, "total contact?")
+
+    assert len(prompts) == 2
+    assert "failed" in prompts[1]
+    assert "contact" in prompts[1], "column names survive the masking"
+    for email in emails:
+        assert email not in prompts[1]
 
 
 def test_the_last_attempt_returns_the_answer_marked_unsound(tmp_path: Path, data) -> None:

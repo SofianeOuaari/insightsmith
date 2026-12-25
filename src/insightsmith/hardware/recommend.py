@@ -9,11 +9,13 @@ rule of thumb falls apart at long context.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from importlib.resources import files
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from insightsmith.hardware.accel import Accelerator, Vendor
 from insightsmith.hardware.bandwidth import EFFICIENCY, lookup_device, lookup_system_memory
@@ -25,9 +27,12 @@ __all__ = [
     "ModelSpec",
     "Placement",
     "Recommendation",
+    "fit_configured",
+    "free_memory_gb",
     "kv_cache_gb",
     "load_catalog",
     "recommend",
+    "spec_from_ollama",
     "tokens_per_second",
     "weights_gb",
 ]
@@ -171,10 +176,16 @@ def fit_model(
     *,
     context: int = DEFAULT_CONTEXT,
     quant: str | None = None,
+    weights: float | None = None,
 ) -> Fit:
-    """Decide where ``model`` can run at ``context`` tokens, and how fast."""
+    """Decide where ``model`` can run at ``context`` tokens, and how fast.
+
+    ``weights`` replaces the parameter-count estimate when the size is known
+    another way, such as the model file Ollama already holds.
+    """
     context = min(context, model.context_length)
-    weights = weights_gb(model.params_b, quant or model.default_quant, catalog.bytes_per_param)
+    if weights is None:
+        weights = weights_gb(model.params_b, quant or model.default_quant, catalog.bytes_per_param)
     cache = kv_cache_gb(model.n_layers, model.n_kv_heads, model.head_dim, context)
     need = (weights + cache) * OVERHEAD
 
@@ -260,6 +271,98 @@ def _tighten(fit: Fit, system: SystemInfo) -> Fit:
             "close programs or pick a smaller model"
         )
     return fit
+
+
+#: Ollama's names for quantizations the catalog spells differently.
+_QUANT_ALIASES: Final = {"F16": "fp16", "BF16": "fp16"}
+#: ``details.parameter_size`` as Ollama writes it: "32.8B", "567M".
+_PARAMETER_SIZE: Final = re.compile(r"^\s*([\d.]+)\s*([BM])\s*$", re.IGNORECASE)
+
+
+def spec_from_ollama(tag: str, show: Mapping[str, Any]) -> ModelSpec:
+    """A model Ollama holds, described from its ``/api/show``.
+
+    What the reply leaves out stays zero: no parameter count means the weights
+    have to come from the file size, no layer shape means no KV-cache term.
+    """
+    info = show.get("model_info") or {}
+    details = show.get("details") or {}
+    arch = str(info.get("general.architecture") or "")
+
+    def number(key: str) -> int:
+        value = info.get(f"{arch}.{key}") if arch else None
+        if isinstance(value, list):  # per-layer on some architectures
+            value = max((v for v in value if isinstance(v, int | float)), default=None)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return 0
+        return int(value)
+
+    params = info.get("general.parameter_count")
+    if isinstance(params, int | float) and not isinstance(params, bool) and params > 0:
+        params_b = params / 1e9
+    else:
+        match = _PARAMETER_SIZE.match(str(details.get("parameter_size") or ""))
+        params_b = 0.0
+        if match:
+            params_b = float(match[1]) / (1 if match[2].upper() == "B" else 1000)
+
+    heads = number("attention.head_count")
+    head_dim = number("attention.key_length")
+    if not head_dim and heads:
+        head_dim = number("embedding_length") // heads
+    # GGUF leaves the key out when every head has its own keys and values. A
+    # null is different: Ollama blanks per-layer arrays, so the count is unknown
+    # and the cache term is left out rather than guessed.
+    kv_key = f"{arch}.attention.head_count_kv"
+    kv_heads = number("attention.head_count_kv") if kv_key in info else heads
+    quant = str(details.get("quantization_level") or "")
+    return ModelSpec(
+        tag=tag,
+        params_b=params_b,
+        n_layers=number("block_count"),
+        n_kv_heads=kv_heads,
+        head_dim=head_dim,
+        context_length=number("context_length"),
+        default_quant=_QUANT_ALIASES.get(quant.upper(), quant),
+    )
+
+
+def fit_configured(
+    model: ModelSpec,
+    catalog: Catalog,
+    system: SystemInfo,
+    accelerators: list[Accelerator],
+    *,
+    context: int = DEFAULT_CONTEXT,
+    file_gb: float | None = None,
+) -> Fit | None:
+    """What a configured model costs, with ``fit_model``'s maths.
+
+    The parameter count and quantization give the weights when both are known;
+    otherwise the size of the model file stands in for them. ``None`` when
+    neither is known, because a guess here would be presented as a measurement.
+    """
+    weights: float | None = None
+    if model.params_b <= 0 or model.default_quant not in catalog.bytes_per_param:
+        if not file_gb:
+            return None
+        weights = file_gb
+    if model.context_length <= 0:
+        model = replace(model, context_length=context)
+    return fit_model(model, catalog, system, accelerators, context=context, weights=weights)
+
+
+def free_memory_gb(system: SystemInfo, accelerators: list[Accelerator]) -> float:
+    """Memory free right now, system and GPU together.
+
+    Unified memory is the system memory, so it is not counted a second time.
+    """
+    gpu = sum(
+        device.memory_free_gb or device.memory_total_gb or 0.0
+        for device in accelerators
+        if not device.unified and device.vendor is not Vendor.UNKNOWN
+    )
+    return system.memory.available_gb + gpu
 
 
 def recommend(

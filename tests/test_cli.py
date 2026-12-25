@@ -708,6 +708,189 @@ def test_ask_json_with_approve_prints_nothing_but_the_json(tmp_path: Path, monke
     assert "Run this?" in result.stderr and "about to run" in result.stderr
 
 
+def test_ask_tells_the_narrator_an_attempt_was_refused(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q5
+    import httpx
+
+    from insightsmith.agents.narrator import NarratorAgent
+    from insightsmith.llm.ollama import OllamaProvider
+
+    replies = [
+        json.dumps({"code": "import os\nresult = os.listdir('.')"}),
+        json.dumps({"code": "result = []"}),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "show" in str(request.url):
+            return httpx.Response(
+                200,
+                json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
+            )
+        if request.url.path != "/api/chat":
+            return httpx.Response(200, json={"models": [], "response": "", "done": True})
+        body = replies.pop(0) if len(replies) > 1 else replies[0]
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    seen: dict[str, object] = {}
+
+    def narrate(self: NarratorAgent, question: str, **kwargs: object) -> str:
+        seen.update(kwargs)
+        return "could not be answered"
+
+    monkeypatch.setattr(NarratorAgent, "narrate", narrate)
+    data = _ask_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["ask", str(data), "which files are here?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert seen["refused"] is True
+
+
+def test_forge_puts_findings_on_tiny_groups_after_the_rest() -> None:
+    # FIXES Q8
+    """A headline finding resting on groups of one is not a headline."""
+    from insightsmith.cli import _ranked_findings
+    from insightsmith.critique import Caveat, Critique, Severity, Verdict
+    from insightsmith.report import Finding
+
+    def finding(question: str, *codes: str) -> Finding:
+        caveats = [Caveat(code, Severity.WARNING, code) for code in codes]
+        return Finding(
+            question=question,
+            code="x",
+            critique=Critique(
+                verdict=Verdict.QUALIFIED if caveats else Verdict.SOUND, caveats=caveats
+            ),
+        )
+
+    tiny = finding("by store", "tiny-groups")
+    single = finding("by city", "singleton-groups")
+    plain = finding("by region")
+    skewed = finding("by month", "mean-on-skewed")
+
+    ranked = _ranked_findings([tiny, plain, single, skewed])
+
+    assert [f.question for f in ranked] == ["by region", "by month", "by store", "by city"]
+    assert [f.question for f in _ranked_findings([tiny, plain])] == ["by region", "by store"]
+
+
+def test_ask_loads_the_model_before_the_first_question(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q11
+    import httpx
+
+    from insightsmith.llm.ollama import OllamaProvider
+
+    paths: list[str] = []
+    body = json.dumps({"code": "result = float(df['revenue'].sum())"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(
+                200,
+                json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
+            )
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"response": "", "done": True})
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    data = _ask_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "/api/generate" in paths
+    assert paths.index("/api/generate") < paths.index("/api/chat")
+    assert "loading" in result.stderr
+    assert json.loads(result.stdout)["value"] == 295.0
+
+
+def test_ask_skips_the_warm_up_when_the_model_is_loaded(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q11
+    import httpx
+
+    from insightsmith.llm.ollama import OllamaProvider
+
+    paths: list[str] = []
+    body = json.dumps({"code": "result = float(df['revenue'].sum())"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(
+                200,
+                json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
+            )
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": "test"}]})
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    data = _ask_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "/api/generate" not in paths
+    assert "loading" not in result.stderr
+
+
+def test_forge_with_approve_runs_nothing_the_user_declines(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q12
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+    ran: list[str] = []
+    monkeypatch.setattr("insightsmith.agents.coder.run", lambda code, *a, **k: ran.append(code))
+
+    result = runner.invoke(
+        app,
+        ["forge", str(data), "total revenue?", "--approve", "--out", str(tmp_path / "out")],
+        input="n\n",
+    )
+    client.close()
+
+    assert ran == []
+    assert "about to run" in result.output
+    assert result.exit_code == 1, "every question was declined, so there is nothing to report"
+
+
+def test_chat_with_approve_asks_before_running(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q12
+    data = _ask_fixture(tmp_path, monkeypatch)
+    client = _stub_coder(monkeypatch, "result = 1")
+    seen: dict[str, object] = {}
+    monkeypatch.setattr("insightsmith.cli.repl.run", lambda state, **kwargs: seen.update(kwargs))
+
+    result = runner.invoke(app, ["chat", str(data), "--approve"])
+    assert result.exit_code == 0, result.output
+    assert callable(seen["confirm"])
+
+    seen.clear()
+    result = runner.invoke(app, ["chat", str(data)])
+    client.close()
+    assert result.exit_code == 0, result.output
+    assert seen["confirm"] is None, "without --approve nothing asks"
+
+
 def test_a_count_of_eight_still_implies_ideas(tmp_path: Path, monkeypatch) -> None:
     """# FIXES B9: -n 8 equalled the default, so it was taken as no request at all."""
     client = _stub_ideas_provider(monkeypatch)
@@ -727,3 +910,210 @@ def test_an_empty_file_says_it_is_empty(samples: dict[str, Path]) -> None:
     assert result.exit_code == 1
     assert "file is empty" in result.stderr
     assert "could not be determined" not in result.stderr
+
+
+def test_an_unsound_answer_shows_its_verdict_before_the_table(monkeypatch) -> None:
+    # FIXES Q13
+    import polars as pl
+    from rich.console import Console
+
+    from insightsmith import cli
+    from insightsmith.agents.coder import Answer
+    from insightsmith.critique import Caveat, Critique, Severity, Verdict
+
+    console = Console(width=100, record=True, force_terminal=False, no_color=True)
+    monkeypatch.setattr(cli, "console", console)
+    critique = Critique(
+        verdict=Verdict.UNSOUND,
+        caveats=[Caveat("non-finite", Severity.SERIOUS, "t holds 1 non-finite value(s)")],
+    )
+    answer = Answer(
+        question="is the gap significant?",
+        code="result = df",
+        kind="frame",
+        frame=pl.DataFrame({"statistic": [float("nan")]}),
+        critique=critique,
+    )
+
+    cli._render_answer(answer, show_code=False, narrative="The gap is significant.")
+    text = console.export_text()
+
+    assert text.index("unsound") < text.index("statistic")
+    assert text.index("non-finite value") < text.index("statistic")
+    assert text.count("unsound") == 1, "the verdict is moved, not repeated"
+
+
+def test_a_sound_answer_still_shows_its_verdict_last(monkeypatch) -> None:
+    # FIXES Q13
+    import polars as pl
+    from rich.console import Console
+
+    from insightsmith import cli
+    from insightsmith.agents.coder import Answer
+    from insightsmith.critique import Critique, Verdict
+
+    console = Console(width=100, record=True, force_terminal=False, no_color=True)
+    monkeypatch.setattr(cli, "console", console)
+    answer = Answer(
+        question="q",
+        code="result = df",
+        kind="frame",
+        frame=pl.DataFrame({"statistic": [2.5]}),
+        critique=Critique(verdict=Verdict.SOUND),
+    )
+
+    cli._render_answer(answer, show_code=False)
+    text = console.export_text()
+
+    assert text.index("statistic") < text.index("sound")
+
+
+def _show_body(name: str) -> dict:
+    path = Path(__file__).parent / "fixtures" / "ollama" / f"show_{name}.json"
+    return dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _laptop(monkeypatch) -> None:
+    """16 GB in all, 9 GB of it free, no GPU. Nothing real is probed."""
+    from insightsmith.hardware.probe import CpuInfo, MemoryInfo, SystemInfo
+
+    system = SystemInfo(
+        os_name="Linux",
+        os_release="6.8.0",
+        arch="x86_64",
+        cpu=CpuInfo(model="Test CPU", physical_cores=8, logical_cores=16),
+        memory=MemoryInfo(total_gb=16.0, available_gb=9.0),
+        disk_free_gb=500.0,
+    )
+    monkeypatch.setattr("insightsmith.cli.probe_system", lambda: system)
+    monkeypatch.setattr("insightsmith.cli.detect_accelerators", lambda _: [])
+
+
+def _sized_ollama(monkeypatch, tmp_path: Path, model: str, show: dict, paths: list[str]):
+    """Ollama as a mock that holds ``model`` with this shape. Nothing is pulled or loaded."""
+    import httpx
+
+    from insightsmith.llm.ollama import OllamaProvider
+
+    body = json.dumps({"code": "result = float(df['revenue'].sum())"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=show)
+        if request.url.path in ("/api/ps", "/api/tags"):
+            return httpx.Response(200, json={"models": []})
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"response": "", "done": True})
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[roles]\ncoder = "ollama/{model}"\nplanner = "ollama/{model}"\n'
+        f'cheap = "ollama/{model}"\ncritic = "ollama/{model}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+    data = tmp_path / "sales.csv"
+    data.write_text("region,revenue\nnorth,120\nsouth,80\neast,95\n", encoding="utf-8")
+    return client, data
+
+
+@pytest.mark.parametrize("command", ["ask", "chat", "forge"])
+def test_a_model_too_big_for_free_memory_is_not_loaded(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    paths: list[str] = []
+    client, data = _sized_ollama(monkeypatch, tmp_path, "qwen3:32b", _show_body("qwen3_32b"), paths)
+    monkeypatch.setattr("insightsmith.cli.repl.run", lambda *a, **k: paths.append("repl"))
+    argv = {
+        "ask": ["ask", str(data), "total?"],
+        "chat": ["chat", str(data)],
+        "forge": ["forge", str(data), "total?", "--out", str(tmp_path / "out")],
+    }[command]
+
+    result = runner.invoke(app, argv)
+    client.close()
+
+    assert result.exit_code == 1
+    assert "qwen3:32b needs about 24 GB; this machine has 9 GB free" in result.stderr
+    assert "may freeze the machine" in result.stderr
+    assert "--force" in result.stderr
+    assert "/api/generate" not in paths and "/api/chat" not in paths and "repl" not in paths
+
+
+def test_force_loads_a_model_that_does_not_fit(tmp_path: Path, monkeypatch) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    paths: list[str] = []
+    client, data = _sized_ollama(monkeypatch, tmp_path, "qwen3:32b", _show_body("qwen3_32b"), paths)
+
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json", "--force"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "needs about 24 GB" in result.stderr, "it still says so"
+    assert "/api/generate" in paths
+
+
+def test_an_8b_model_on_the_same_machine_loads(tmp_path: Path, monkeypatch) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    paths: list[str] = []
+    client, data = _sized_ollama(monkeypatch, tmp_path, "qwen3:8b", _show_body("qwen3_8b"), paths)
+
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "needs about" not in result.stderr
+    assert json.loads(result.stdout)["value"] == 295.0
+
+
+def test_models_shows_what_each_configured_model_needs(
+    tmp_path: Path, monkeypatch, stub_ollama
+) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    stub_ollama(_show_body("qwen3_32b"))
+    config = tmp_path / "config.toml"
+    config.write_text('[roles]\nplanner = "ollama/qwen3:32b"\n', encoding="utf-8")
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+
+    table = runner.invoke(app, ["models"])
+    payload = json.loads(runner.invoke(app, ["models", "--json"]).stdout)
+
+    assert table.exit_code == 0, table.output
+    assert "24.0 GB" in table.stdout
+    planner = next(r for r in payload["roles"] if r["role"] == "planner")
+    assert planner["memory_gb"] == pytest.approx(24.0, abs=0.1)
+    assert planner["fits_free_memory"] is False
+
+
+def test_doctor_shows_what_the_configured_models_need(
+    tmp_path: Path, monkeypatch, stub_ollama
+) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    monkeypatch.setattr("insightsmith.cli.detect_installed_models", lambda: ["qwen3:32b"])
+    stub_ollama(_show_body("qwen3_32b"))
+    config = tmp_path / "config.toml"
+    config.write_text('[roles]\ncoder = "ollama/qwen3:32b"\n', encoding="utf-8")
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+
+    result = runner.invoke(app, ["doctor"])
+    payload = json.loads(runner.invoke(app, ["doctor", "--json"]).stdout)
+
+    assert result.exit_code == 0, result.output
+    assert "configured models" in result.stdout
+    assert "24.0 GB" in result.stdout
+    coder = next(r for r in payload["configured"] if r["role"] == "coder")
+    assert coder["model"] == "qwen3:32b" and coder["fits_free_memory"] is False

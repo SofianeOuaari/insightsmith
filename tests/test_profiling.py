@@ -250,3 +250,50 @@ def test_sampling_spans_the_whole_file(tmp_path: Path) -> None:
     assert numeric is not None
     # Head-only sampling would cap the maximum near 50.
     assert numeric.maximum > 900
+
+
+def test_a_constant_note_does_not_quote_personal_data(tmp_path: Path) -> None:
+    # FIXES Q6
+    path = tmp_path / "one.csv"
+    rows = "\n".join(f"jane.doe@example.com,{i}" for i in range(40))
+    path.write_text(f"contact,spend\n{rows}\n", encoding="utf-8")
+
+    issues = profile(sniff(path)).issues
+
+    constant = next(issue for issue in issues if issue.kind == "constant")
+    assert "jane.doe@example.com" not in constant.message
+    assert "<email>" in constant.message
+
+
+def test_a_constant_note_still_quotes_an_ordinary_value(tmp_path: Path) -> None:
+    # FIXES Q6
+    path = tmp_path / "team.csv"
+    rows = "\n".join(f"alpha,{i}" for i in range(40))
+    path.write_text(f"team,spend\n{rows}\n", encoding="utf-8")
+
+    constant = next(i for i in profile(sniff(path)).issues if i.kind == "constant")
+    assert "'alpha'" in constant.message
+
+
+def test_currency_amounts_are_numeric_text(tmp_path: Path) -> None:
+    # FIXES Q10
+    """ "$1,234.56" is a number with a currency sign and a comma, not prose."""
+    path = tmp_path / "orders_textnum.csv"
+    amounts = ["$441.25", '"$6,978.72"', '"$1,234.56"', "$12.00", "-$5.10"]
+    rows = "\n".join(f"{102000 + i},North,{amounts[i % 5]}" for i in range(40))
+    path.write_text(f"order_id,region,revenue\n{rows}\n", encoding="utf-8")
+
+    column = next(c for c in profile(sniff(path)).columns if c.name == "revenue")
+
+    assert column.numeric_text
+
+
+def test_prose_with_a_dollar_sign_is_not_numeric_text(tmp_path: Path) -> None:
+    # FIXES Q10
+    path = tmp_path / "notes.csv"
+    rows = "\n".join(f"{i},costs about $5 more" for i in range(40))
+    path.write_text(f"order_id,note\n{rows}\n", encoding="utf-8")
+
+    column = next(c for c in profile(sniff(path)).columns if c.name == "note")
+
+    assert not column.numeric_text

@@ -38,10 +38,13 @@ from insightsmith.hardware.recommend import (
     OVERHEAD,
     Fit,
     Placement,
+    fit_configured,
     fit_model,
+    free_memory_gb,
     kv_cache_gb,
     load_catalog,
     recommend,
+    spec_from_ollama,
     tokens_per_second,
     weights_gb,
 )
@@ -116,7 +119,8 @@ def test_nvidia_smi() -> None:
     gpu = gpus[0]
     assert gpu.vendor is Vendor.NVIDIA
     assert "A2000" in gpu.name
-    assert gpu.memory_total_gb == pytest.approx(4.096)
+    # FIXES H3: nvidia-smi reports MiB, and 4096 MiB is 4.295 decimal GB.
+    assert gpu.memory_total_gb == pytest.approx(4096 * 1.048576 / 1000)
     assert gpu.memory_free_gb is not None and gpu.memory_free_gb < gpu.memory_total_gb
     assert gpu.compute_capability == "8.6"
 
@@ -212,6 +216,40 @@ def test_installed_models_when_ollama_is_absent(monkeypatch) -> None:
 def test_bandwidth_prefers_the_most_specific_match() -> None:
     assert lookup_device("Apple M2 Max") == 400.0
     assert lookup_device("Apple M2") == 100.0
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("NVIDIA GeForce RTX 4070", 504.0),
+        ("NVIDIA GeForce RTX 4070 Ti SUPER", 672.0),
+        ("NVIDIA GeForce RTX 4070 Laptop GPU", 256.0),
+        ("NVIDIA GeForce RTX 4060", 272.0),
+        ("NVIDIA GeForce RTX 4060 Ti", 288.0),
+        ("NVIDIA GeForce RTX 4060 Laptop GPU", 256.0),
+        ("NVIDIA GeForce RTX 5090", 1792.0),
+        ("NVIDIA GeForce RTX 5080", 960.0),
+        ("NVIDIA GeForce RTX 5070 Ti", 896.0),
+        ("NVIDIA GeForce RTX 5070", 672.0),
+        ("NVIDIA GeForce RTX 5060 Ti", 448.0),
+        ("NVIDIA GeForce RTX 5060", 448.0),
+        ("NVIDIA GeForce RTX 5050", 320.0),
+        ("NVIDIA L40S", 864.0),
+        ("NVIDIA RTX A6000", 768.0),
+        ("Apple M4", 120.0),
+        ("Apple M4 Pro", 273.0),
+        ("Apple M4 Max", 546.0),
+    ],
+)
+def test_bandwidth_of_common_laptop_and_workstation_gpus(name: str, expected: float) -> None:
+    # FIXES H3
+    assert lookup_device(name) == expected
+
+
+def test_a_laptop_gpu_is_never_given_its_desktop_bandwidth() -> None:
+    # FIXES H3: same name, a narrower bus. Unknown beats a desktop figure.
+    assert lookup_device("NVIDIA GeForce RTX 4070 Laptop GPU") != lookup_device("RTX 4070")
+    assert lookup_device("NVIDIA GeForce RTX 5090 Laptop GPU") is None
 
 
 def test_bandwidth_of_unknown_device_is_none() -> None:
@@ -461,3 +499,76 @@ def test_a_model_that_loads_now_is_recommended_over_one_that_would_swap() -> Non
     assert [(p.role, p.model.tag, p.fit.tight) for p in picks] == [
         ("planner", "mistral:latest", False)
     ]
+
+
+def _show(name: str) -> dict:
+    import json
+
+    path = Path(__file__).parent / "fixtures" / "ollama" / f"show_{name}.json"
+    return dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def test_a_configured_model_is_read_from_ollamas_show() -> None:
+    # FIXES H2
+    spec = spec_from_ollama("qwen3:32b", _show("qwen3_32b"))
+
+    assert spec.tag == "qwen3:32b"
+    assert spec.params_b == pytest.approx(32.762, abs=0.001)
+    assert (spec.n_layers, spec.n_kv_heads, spec.head_dim) == (64, 8, 128)
+    assert (spec.context_length, spec.default_quant) == (40960, "Q4_K_M")
+
+
+def test_the_head_size_falls_back_to_width_over_heads() -> None:
+    # FIXES H2
+    show = _show("qwen3_8b")
+    del show["model_info"]["qwen3.attention.key_length"]
+
+    assert spec_from_ollama("qwen3:8b", show).head_dim == 4096 // 32
+
+
+def test_kv_heads_left_out_mean_one_per_head_but_blanked_means_unknown() -> None:
+    # FIXES H2: Ollama blanks per-layer arrays such as a hybrid model's KV heads.
+    absent = _show("qwen3_8b")
+    del absent["model_info"]["qwen3.attention.head_count_kv"]
+    blanked = _show("qwen3_8b")
+    blanked["model_info"]["qwen3.attention.head_count_kv"] = None
+
+    assert spec_from_ollama("m", absent).n_kv_heads == 32
+    assert spec_from_ollama("m", blanked).n_kv_heads == 0
+    fit = fit_configured(spec_from_ollama("m", blanked), load_catalog(), _ram(16.0, 9.0), [])
+    assert fit is not None and fit.kv_cache_gb == 0.0
+
+
+def test_a_configured_model_costs_what_fit_model_says() -> None:
+    # FIXES H2
+    catalog = load_catalog()
+    spec = spec_from_ollama("qwen3:32b", _show("qwen3_32b"))
+
+    fit = fit_configured(spec, catalog, _ram(16.0, 9.0), [], context=8192)
+
+    assert fit is not None
+    assert fit.total_gb == pytest.approx(fit_model(spec, catalog, _ram(16.0, 9.0), []).total_gb)
+    assert fit.total_gb == pytest.approx(
+        (32.762 * 0.6 + kv_cache_gb(64, 8, 128, 8192)) * OVERHEAD, 0.01
+    )
+
+
+def test_without_a_shape_the_file_size_is_used() -> None:
+    # FIXES H2
+    show = {"capabilities": ["completion"], "model_info": {"llama.context_length": 8192}}
+    spec = spec_from_ollama("mystery", show)
+
+    fit = fit_configured(spec, load_catalog(), _ram(16.0, 9.0), [], context=8192, file_gb=20.0)
+
+    assert fit is not None
+    assert fit.total_gb == pytest.approx(20.0 * OVERHEAD)
+    assert fit_configured(spec, load_catalog(), _ram(16.0, 9.0), [], context=8192) is None
+
+
+def test_free_memory_adds_a_discrete_gpu_but_counts_unified_memory_once() -> None:
+    # FIXES H2
+    system = _ram(16.0, 9.0)
+    unified = Accelerator(Vendor.APPLE, "Apple M2", 16.0, 9.0, unified=True)
+
+    assert free_memory_gb(system, [_gpu(12.0, free=10.0)]) == pytest.approx(19.0)
+    assert free_memory_gb(system, [unified]) == pytest.approx(9.0)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import re
 import zipfile
 from importlib.util import find_spec
 from typing import Final
@@ -41,6 +42,9 @@ _MIN_KEYED_RECORDS: Final = 3
 
 # polars accepts only these for CSV; anything else has to be transcoded first.
 _NATIVE_ENCODINGS: Final = frozenset({"utf-8", "utf8", "ascii", "utf-8-sig"})
+#: Rows read to decide which text columns are numbers with thousands separators,
+#: the same window polars uses to infer every other column's type.
+_INFER_ROWS: Final = 10_000
 
 _MILESTONES: Final[dict[Format, str]] = {
     Format.SQLITE: "SQL sources arrive in 1.2.0",
@@ -191,8 +195,42 @@ def _load_delimited(spec: SourceSpec, payload: bytes | None) -> pl.LazyFrame:
         "infer_schema_length": 10_000,
     }
     if payload is not None:
-        return pl.read_csv(io.BytesIO(payload), **options).lazy()  # type: ignore[arg-type]
-    return pl.scan_csv(spec.path, **options)  # type: ignore[arg-type]
+        frame = pl.read_csv(io.BytesIO(payload), **options).lazy()  # type: ignore[arg-type]
+    else:
+        frame = pl.scan_csv(spec.path, **options)  # type: ignore[arg-type]
+    if dialect.thousands:
+        frame = _apply_thousands(frame, dialect.thousands, dialect.decimal)
+    return frame
+
+
+def _apply_thousands(frame: pl.LazyFrame, thousands: str, decimal: str) -> pl.LazyFrame:
+    """Turn ``"1,234.56"`` text into the number it is.
+
+    polars has no thousands option, so a column the sniffer saw grouped stayed
+    String and every sum over it failed. A column is converted only when every
+    value in the first rows is a number in that convention and at least one is
+    grouped; a later value that is not becomes null rather than failing the read.
+    """
+    head = frame.head(_INFER_ROWS).collect()
+    sep, dec = re.escape(thousands), re.escape(decimal)
+    pattern = rf"^-?(?:\d{{1,3}}(?:{sep}\d{{3}})+|\d+)(?:{dec}\d+)?$"
+    converted = []
+    for name, dtype in head.schema.items():
+        if dtype != pl.String:
+            continue
+        values = head[name].drop_nulls().str.strip_chars()
+        if values.is_empty() or not values.str.contains(pattern).all():
+            continue
+        if not values.str.contains(thousands, literal=True).any():
+            continue
+        text = pl.col(name).str.strip_chars().str.replace_all(thousands, "", literal=True)
+        if values.str.contains(decimal, literal=True).any():
+            converted.append(
+                text.str.replace(decimal, ".", literal=True).cast(pl.Float64, strict=False)
+            )
+        else:
+            converted.append(text.cast(pl.Int64, strict=False))
+    return frame.with_columns(converted) if converted else frame
 
 
 def _load_excel(spec: SourceSpec, payload: bytes | None) -> pl.LazyFrame:

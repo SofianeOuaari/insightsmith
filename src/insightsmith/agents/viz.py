@@ -17,7 +17,7 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.agents.base import Agent
-from insightsmith.viz.render import ChartSpec, Form
+from insightsmith.viz.render import SINGLE_ROW, ChartSpec, Form
 
 __all__ = ["CHART_SCHEMA", "VizAgent", "default_spec", "validate_spec"]
 
@@ -89,7 +89,7 @@ class VizAgent(Agent):
 def _undrawable(frame: pl.DataFrame) -> str:
     """Why this result cannot be drawn, in the reader's terms.
 
-    Three different shapes reach here, and saying "no numeric column" about a
+    Four different shapes reach here, and saying "no numeric column" about a
     frame holding one numeric column sends the reader looking for the wrong
     thing — a single correlation coefficient is undrawable because there is
     nothing to plot it *against*, not because it isn't a number.
@@ -98,10 +98,12 @@ def _undrawable(frame: pl.DataFrame) -> str:
         return "the result is empty"
     if not any(dtype.is_numeric() for dtype in frame.schema.values()):
         return "the result has no numeric column to plot"
-    return (
-        f"a chart needs a column to plot against, and the result is a single column "
-        f"({frame.columns[0]!r}). Ask for the values behind the number"
-    )
+    if frame.width == 1:
+        return (
+            f"a chart needs a column to plot against, and the result is a single column "
+            f"({frame.columns[0]!r}). Ask for the values behind the number"
+        )
+    return SINGLE_ROW
 
 
 def validate_spec(payload: Any, frame: pl.DataFrame) -> ChartSpec | None:
@@ -150,7 +152,7 @@ def default_spec(frame: pl.DataFrame, question: str = "") -> ChartSpec | None:
     whenever the model's answer does not survive validation.
     """
     numeric = [n for n, d in frame.schema.items() if d.is_numeric()]
-    if not numeric:
+    if not numeric or frame.height < 2:
         return None
 
     y = numeric[-1]

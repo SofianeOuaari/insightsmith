@@ -95,13 +95,22 @@ def categorical_stats(series: pl.Series) -> CategoricalStats:
     return CategoricalStats(n_unique=values.n_unique(), top=top, imbalance_ratio=ratio)
 
 
-def temporal_stats(series: pl.Series) -> TemporalStats | None:
+def temporal_stats(series: pl.Series, fmt: str | None = None) -> TemporalStats | None:
+    """The earliest and latest value, written the way the file writes them.
+
+    ``fmt`` is the format a text column was parsed with. Without it the bounds of
+    ``2025-01-29``-style text came out as ``2025-01-01 00:00:00``, and coders
+    copied that format and parsed every value to null. A native date or
+    datetime column has no format of its own and keeps ``str()``.
+    """
     values = series.drop_nulls()
     if values.is_empty():
         return None
-    return TemporalStats(
-        earliest=str(values.min()), latest=str(values.max()), n_unique=values.n_unique()
-    )
+    earliest, latest = str(values.min()), str(values.max())
+    if fmt is not None:
+        bounds = pl.Series([values.min(), values.max()], dtype=values.dtype).dt.strftime(fmt)
+        earliest, latest = str(bounds[0]), str(bounds[1])
+    return TemporalStats(earliest=earliest, latest=latest, n_unique=values.n_unique())
 
 
 def text_stats(series: pl.Series) -> TextStats | None:

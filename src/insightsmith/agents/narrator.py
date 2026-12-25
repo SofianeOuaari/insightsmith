@@ -22,7 +22,7 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.agents.base import Agent
-from insightsmith.critique import Critique
+from insightsmith.critique import Critique, Severity, Verdict
 from insightsmith.profiling.pii import mask_value
 
 __all__ = ["NARRATIVE_SCHEMA", "NarratorAgent", "readable"]
@@ -82,13 +82,20 @@ class NarratorAgent(Agent):
         frame: pl.DataFrame | None = None,
         value: Any = None,
         critique: Critique | None = None,
+        refused: bool = False,
     ) -> str:
         """One paragraph, or an empty string if there is nothing to say.
+
+        ``refused`` says the sandbox turned down an earlier attempt. An empty
+        result after that is the refusal showing, not a property of the data.
 
         Never raises. A narration is a courtesy on top of an answer the reader
         already has, so failing to produce one must not cost them the answer.
         """
-        body = _describe(question, frame, value, critique, self.max_rows)
+        if refused and _empty(frame, value):
+            body = _refusal(question)
+        else:
+            body = _describe(question, frame, value, critique, self.max_rows)
         if not body:
             return ""
         try:
@@ -99,7 +106,11 @@ class NarratorAgent(Agent):
         detail = str(payload.get("detail") or "").strip()
         if headline and detail and headline[-1] not in ".!?":
             headline += "."
-        return f"{headline} {detail}".strip()
+        story = f"{headline} {detail}".strip()
+        if story and critique is not None and critique.verdict is Verdict.UNSOUND:
+            # Written here, not left to the model: a small one may skip it.
+            story = f"{_unreliable(critique)} {story}"
+        return story
 
 
 def readable(value: Any) -> str:
@@ -117,6 +128,33 @@ def readable(value: Any) -> str:
     if isinstance(value, int):
         return f"{value:,}"
     return str(value)
+
+
+def _empty(frame: pl.DataFrame | None, value: Any) -> bool:
+    """No rows, or an empty list, dict or string where a value should be."""
+    if frame is not None:
+        return frame.height == 0
+    return isinstance(value, (list, tuple, dict, set, str)) and len(value) == 0
+
+
+def _refusal(question: str) -> str:
+    """The prompt when the result is empty because the sandbox said no.
+
+    Asked to list files, the gate refused ``os``, the next attempt returned
+    ``[]``, and the narration said "no files found". The data never said that.
+    """
+    return "\n".join(
+        [
+            f"Question: {question}",
+            "",
+            "Result: empty. The sandbox refused an earlier attempt, because answering "
+            "needed something it does not allow, such as reading files or the system. "
+            "The empty result comes from that refusal and says nothing about the data.",
+            "",
+            "Say that the question could not be answered inside the sandbox. Do not "
+            "interpret the empty result.",
+        ]
+    )
 
 
 def _describe(
@@ -147,6 +185,24 @@ def _describe(
     if critique is not None and critique.caveats:
         parts += ["", "Caveats already established about this result:"]
         parts += [f"- {caveat.message}" for caveat in critique.caveats]
+    if critique is not None and critique.verdict is Verdict.UNSOUND:
+        parts += [
+            "",
+            "This result is not reliable. The reader is told so before your text, so do "
+            "not present any number in it as a finding.",
+        ]
 
     parts += ["", "Say what this shows."]
     return "\n".join(parts)
+
+
+def _unreliable(critique: Critique) -> str:
+    """The sentence an unsound result opens with: that it is unreliable, and why."""
+    serious = [c for c in critique.caveats if c.severity is Severity.SERIOUS]
+    reasons = serious or critique.caveats
+    why = (reasons[0].message if reasons else critique.answered_reason).strip()
+    if not why:
+        return "This result is not reliable."
+    if why[-1] not in ".!?":
+        why += "."
+    return f"This result is not reliable: {why}"

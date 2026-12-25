@@ -122,8 +122,64 @@ def test_nothing_to_narrate_asks_nothing(tmp_path: Path) -> None:
     assert prompts == []
 
 
+def test_an_empty_result_after_a_refusal_is_not_a_finding(tmp_path: Path) -> None:
+    # FIXES Q5
+    """The gate refused os, the model returned [], and "no files found" was false."""
+    agent, prompts = _narrator(tmp_path, json.dumps({"headline": "h", "detail": "d"}))
+
+    agent.narrate("which files are in the folder?", value=[], refused=True)
+    agent.narrate("which files are in the folder?", frame=pl.DataFrame({"k": []}), refused=True)
+
+    for prompt in prompts:
+        assert "refused" in prompt
+        assert "could not be answered inside the sandbox" in prompt
+        assert "Say what this shows" not in prompt
+    assert len(prompts) == 2
+
+
+def test_an_empty_result_without_a_refusal_is_narrated_as_before(tmp_path: Path) -> None:
+    # FIXES Q5
+    agent, prompts = _narrator(tmp_path, json.dumps({"headline": "h", "detail": "d"}))
+
+    agent.narrate("which orders were returned?", value=[])
+
+    assert "refused" not in prompts[0]
+    assert "Say what this shows" in prompts[0]
+
+
 def test_a_narration_that_fails_costs_the_reader_nothing(tmp_path: Path) -> None:
     """It is a courtesy on top of an answer they already have."""
     agent, _ = _narrator(tmp_path, "not json at all")
 
     assert agent.narrate("q", frame=pl.DataFrame({"k": ["a"], "v": [1.0]})) == ""
+
+
+def test_an_unsound_result_is_narrated_as_unreliable_first(tmp_path: Path) -> None:
+    # FIXES Q13
+    agent, prompts = _narrator(
+        tmp_path, json.dumps({"headline": "The t statistic is nan.", "detail": "Nothing else."})
+    )
+    critique = Critique(
+        verdict=Verdict.UNSOUND,
+        caveats=[
+            Caveat("mean-on-skewed", Severity.WARNING, "revenue is heavily skewed."),
+            Caveat("non-finite", Severity.SERIOUS, "t holds 1 non-finite value(s)."),
+        ],
+    )
+
+    story = agent.narrate("q", frame=pl.DataFrame({"t": [float("nan")]}), critique=critique)
+
+    assert story.startswith("This result is not reliable: t holds 1 non-finite value(s).")
+    assert story.endswith("The t statistic is nan. Nothing else.")
+    assert "not reliable" in prompts[0], "the model is told too, so it does not sell the number"
+
+
+def test_a_qualified_result_gets_no_warning_sentence(tmp_path: Path) -> None:
+    # FIXES Q13
+    agent, _ = _narrator(tmp_path, json.dumps({"headline": "h.", "detail": "d."}))
+    critique = Critique(
+        verdict=Verdict.QUALIFIED,
+        caveats=[Caveat("mean-on-skewed", Severity.WARNING, "revenue is heavily skewed.")],
+    )
+
+    assert agent.narrate("q", frame=pl.DataFrame({"v": [1.0]}), critique=critique) == "h. d."

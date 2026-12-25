@@ -973,3 +973,45 @@ def test_the_ollama_table_is_a_known_key(
     load_config(path, environ={})
 
     assert "unknown" not in capsys.readouterr().err
+
+
+def test_the_warm_up_loads_the_model_under_a_longer_timeout() -> None:
+    # FIXES Q11
+    """A cold load inside the chat's own timeout failed the first question."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"model": "qwen3:8b", "response": "", "done": True})
+
+    provider = OllamaProvider(client=_transport(handler), timeout=120.0, num_ctx=4096)
+    provider.warm_up("qwen3:8b")
+
+    assert len(seen) == 1
+    assert seen[0].url.path == "/api/generate"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "qwen3:8b" and body["prompt"] == ""
+    assert body["options"]["num_ctx"] == 4096, "a different context would reload the model"
+    assert seen[0].extensions["timeout"]["read"] > 120.0
+
+
+def test_the_ollama_timeout_comes_from_the_config(tmp_path: Path) -> None:
+    # FIXES Q11
+    path = tmp_path / "config.toml"
+    path.write_text('[roles]\nplanner = "ollama/qwen3:8b"\n\n[ollama]\ntimeout = 600\n')
+
+    config = load_config(path, environ={})
+
+    assert config.ollama.timeout == 600
+    assert Router(config=config).provider_for("ollama").timeout == 600  # type: ignore[attr-defined]
+    assert load_config(tmp_path / "absent.toml", environ={}).ollama.timeout == 300
+
+
+@pytest.mark.parametrize("value", ["0", "-5", '"slow"', "true"])
+def test_a_timeout_that_is_not_a_positive_number_is_refused(tmp_path: Path, value: str) -> None:
+    # FIXES Q11
+    path = tmp_path / "config.toml"
+    path.write_text(f"[ollama]\ntimeout = {value}\n")
+
+    with pytest.raises(ConfigError, match="timeout"):
+        load_config(path, environ={})

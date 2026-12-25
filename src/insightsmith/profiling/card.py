@@ -161,21 +161,28 @@ def _column_entry(column: ColumnProfile, masked_kinds: set[str]) -> dict[str, An
         # coder reads "categorical" and writes arithmetic that cannot run.
         entry["numeric_text"] = True
 
+    # A phone stored as Int64 or a birth date is as personal as an email: its
+    # min, median and max are three real people's values. A sensitive name
+    # keeps the column's shape and loses everything drawn from its values.
+    sensitive = is_sensitive_column(column.name)
     if column.numeric is not None:
-        n = column.numeric
-        entry["stats"] = {
-            "min": _round(n.minimum),
-            "median": _round(n.median),
-            "max": _round(n.maximum),
-        }
-        if column.iqr_outliers or column.modified_z_outliers:
-            entry["outliers"] = {"iqr": column.iqr_outliers, "mad": column.modified_z_outliers}
+        if not sensitive:
+            n = column.numeric
+            entry["stats"] = {
+                "min": _round(n.minimum),
+                "median": _round(n.median),
+                "max": _round(n.maximum),
+            }
+            if column.iqr_outliers or column.modified_z_outliers:
+                entry["outliers"] = {
+                    "iqr": column.iqr_outliers,
+                    "mad": column.modified_z_outliers,
+                }
     elif column.temporal is not None:
-        entry["range"] = [column.temporal.earliest, column.temporal.latest]
+        if not sensitive:
+            entry["range"] = [column.temporal.earliest, column.temporal.latest]
     elif column.categorical is not None and column.categorical.top:
-        if is_sensitive_column(column.name):
-            entry["top"] = "<redacted>"
-        else:
+        if not sensitive:
             # The name is no proof: a column called `contact` can hold emails.
             # One value that masks as contact data or a card number says what the
             # rest are, so the whole list goes, not only the values that matched.

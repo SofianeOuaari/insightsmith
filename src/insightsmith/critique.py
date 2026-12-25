@@ -20,6 +20,8 @@ leaves the machine.
 
 from __future__ import annotations
 
+import ast
+import itertools
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -28,6 +30,7 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.profiling import ColumnProfile, Profile
+from insightsmith.profiling.schema import SemanticType
 
 __all__ = [
     "Caveat",
@@ -45,10 +48,14 @@ MIN_ROWS: Final = 30
 MIN_GROUP_ROWS: Final = 5
 #: Fraction of a column that must be outlying before Pearson is the wrong tool.
 OUTLIER_RATE: Final = 0.01
+#: |Pearson - Spearman| past which a few rows are deciding the correlation.
+SPEARMAN_GAP: Final = 0.3
 #: |skew| past which the mean stops describing a typical value.
 SKEW_LIMIT: Final = 2.0
 #: Null rate worth mentioning when the code never acknowledges it.
 NULL_RATE: Final = 0.05
+#: Null rate of an unused column at which a whole-frame drop loses real rows.
+WHOLE_FRAME_NULL_RATE: Final = 0.2
 #: This many p-values in one table is a multiple-comparison problem.
 MANY_COMPARISONS: Final = 10
 #: Points needed before a line is a trend rather than two dots.
@@ -60,6 +67,43 @@ _BREAKDOWN = re.compile(
 )
 #: How many words after the grouping word may name a column ("market size").
 _BREAKDOWN_WORDS: Final = 3
+#: "which region ...": a question that asks for one member of a column.
+_WHICH = re.compile(r"\bwhich\s+(?:the\s+)?(.+)", re.IGNORECASE)
+#: What a breakdown can be by. A measure after "by" ranks rather than groups.
+_GROUPING: Final = frozenset(
+    {
+        SemanticType.CATEGORICAL,
+        SemanticType.TEMPORAL,
+        SemanticType.BOOLEAN,
+        SemanticType.IDENTIFIER,
+    }
+)
+#: Whole-number columns with these words in their name are periods, not measures.
+_PERIODS: Final = frozenset({"year", "quarter", "month", "week", "day"})
+#: Calls that keep every column of the frame they are called on.
+_ROW_OPERATIONS: Final = frozenset(
+    {
+        "filter",
+        "sort",
+        "sort_values",
+        "with_columns",
+        "head",
+        "tail",
+        "sample",
+        "unique",
+        "query",
+        "reset_index",
+        "assign",
+        "copy",
+        "drop_duplicates",
+        "slice",
+        "limit",
+    }
+)
+#: A null fill with a literal: ``fill_null(0)``, ``fillna("")``, ``fill_null(value=None)``.
+_CONSTANT_FILL = re.compile(
+    r"\b(?:fill_null|fillna)\(\s*(?:value\s*=\s*)?(?:-?\d|['\"]|True|False|None)"
+)
 
 
 class Severity(str, Enum):
@@ -122,25 +166,31 @@ def review(
     profile: Profile,
     frame: pl.DataFrame | None = None,
     value: Any = None,
+    source: pl.DataFrame | None = None,
 ) -> list[Caveat]:
     """Every caveat that can be measured, most serious first.
 
     ``frame`` is the result when the answer is a table, ``value`` when it is a
-    single number. Neither is sent anywhere — the checks run here.
+    single number. ``source`` is the data the code ran on, for the checks that
+    have to recompute something. None of it is sent anywhere — the checks run
+    here.
     """
     found = [
         _sampled_source(profile),
         _small_source(profile),
         _tiny_groups(frame),
         _correlation_on_outliers(code, profile),
+        _spearman_gap(code, source),
         _mean_on_skewed(code, profile),
         _unacknowledged_nulls(code, profile),
+        _imputed_nulls(code, profile),
+        _whole_frame_drop(code, profile),
         _multiple_comparisons(frame),
         _non_finite(frame, value),
         _short_trend(question, frame),
         _ungrouped_result(question, profile, frame, value),
         _singleton_groups(frame),
-        _empty_result(frame),
+        _empty_result(frame, code),
     ]
     caveats = [caveat for caveat in found if caveat is not None]
     caveats.sort(key=lambda caveat: _ORDER[caveat.severity])
@@ -254,8 +304,65 @@ def _correlation_on_outliers(code: str, profile: Profile) -> Caveat | None:
     )
 
 
+def _spearman_gap(code: str, source: pl.DataFrame | None) -> Caveat | None:
+    """Pearson decided by a handful of rows, measured on the data itself.
+
+    ``correlation-outliers`` waits for 1 % of a column to be outlying. Three
+    rows in 3,006 moved Pearson from -0.04 to 0.70 and it stayed silent. When
+    Pearson and Spearman disagree by this much, a few rows are steering the
+    number, however few they are.
+    """
+    if source is None or not _mentions(code, ("pl.corr", ".corr(", "pearson", "pearsonr")):
+        return None
+    if "spearman" in code.lower():
+        return None
+    numeric = [
+        name
+        for name, dtype in source.schema.items()
+        if dtype.is_numeric() and _named_in(name, code)
+    ]
+    for a, b in itertools.combinations(numeric, 2):
+        pair = source.select(a, b).drop_nulls()
+        pearson, spearman = pair.select(
+            pl.corr(a, b).alias("pearson"),
+            pl.corr(a, b, method="spearman").alias("spearman"),
+        ).row(0)
+        if not isinstance(pearson, float) or not isinstance(spearman, float):
+            continue
+        if not (_finite(pearson) and _finite(spearman)) or abs(pearson - spearman) < SPEARMAN_GAP:
+            continue
+        return Caveat(
+            code="spearman-gap",
+            severity=Severity.SERIOUS,
+            message=(
+                f"on the full data, {a} and {b} have a Pearson correlation of {pearson:.2f} "
+                f"but a Spearman correlation of {spearman:.2f}. A gap that wide means a few "
+                "rows are deciding the Pearson figure; report Spearman, or check those rows."
+            ),
+        )
+    return None
+
+
+#: A mean written by hand: a sum over a row count, however the count is spelled.
+_SUM_OVER_COUNT: Final = re.compile(
+    r"\.sum\(\)\s*/\s*(?:pl\.len\(\)|pl\.count\(\)|len\(|[\w\]\[\"'.()]*\.(?:count|len)\(\)"
+    r"|[\w\]\[\"'.]*\.(?:height|shape\[0\]))"
+)
+#: Library means, and "mean" named as an aggregation.
+_LIBRARY_MEANS: Final = (
+    "np.mean",
+    "np.nanmean",
+    "np.average",
+    "statistics.mean",
+    '"mean"',
+    "'mean'",
+)
+
+
 def _mean_on_skewed(code: str, profile: Profile) -> Caveat | None:
-    if not _mentions(code, (".mean(", "pl.mean")):
+    if not (
+        _mentions(code, (".mean(", "pl.mean", *_LIBRARY_MEANS)) or _SUM_OVER_COUNT.search(code)
+    ):
         return None
     skewed = [
         column.name
@@ -280,7 +387,22 @@ def _mean_on_skewed(code: str, profile: Profile) -> Caveat | None:
 
 def _unacknowledged_nulls(code: str, profile: Profile) -> Caveat | None:
     """Polars aggregates skip nulls silently, which quietly changes the denominator."""
-    if _mentions(code, ("drop_nulls", "fill_null", "is_null", "null_count", "drop_nans")):
+    if _mentions(
+        code,
+        (
+            "drop_nulls",
+            "fill_null",
+            "is_null",
+            "null_count",
+            "drop_nans",
+            "dropna",
+            "fillna",
+            "isna",
+            "isnull",
+            "notna",
+            "notnull",
+        ),
+    ):
         return None
     missing = [
         f"{column.name} ({column.null_rate:.0%})"
@@ -298,6 +420,106 @@ def _unacknowledged_nulls(code: str, profile: Profile) -> Caveat | None:
             "denominator without saying so."
         ),
     )
+
+
+def _imputed_nulls(code: str, profile: Profile) -> Caveat | None:
+    """A constant in place of the missing values is not handling them.
+
+    Any mention of ``fill_null`` silences ``unacknowledged-nulls``, and
+    ``fill_null(0)`` before a t-test was rated sound while the zeros dragged the
+    mean down. This runs whatever else the code says about nulls.
+    """
+    if not _CONSTANT_FILL.search(code):
+        return None
+    filled = [
+        f"{column.name} ({column.null_rate:.0%})"
+        for column in profile.columns
+        if _named_in(column.name, code) and column.null_rate >= NULL_RATE
+    ]
+    if not filled:
+        return None
+    return Caveat(
+        code="imputed-nulls",
+        severity=Severity.SERIOUS,
+        message=(
+            f"the code fills the missing values of {_join(filled)} with a constant. That "
+            "shifts means and test statistics toward the constant. Drop the nulls in "
+            f"{_verb(filled, 'that column', 'those columns')} instead, or impute on purpose "
+            "and say how."
+        ),
+    )
+
+
+def _whole_frame_drop(code: str, profile: Profile) -> Caveat | None:
+    """``drop_nulls()`` on every column drops rows for columns the code never uses.
+
+    ``df.filter(...).drop_nulls()["satisfaction"]`` also dropped every row whose
+    ``notes`` was empty, 88 % of them, and the t statistic came out a third of
+    its real size. Any mention of ``drop_nulls`` silences the null check, so
+    this one looks at what the drop was called on.
+    """
+    if not _drops_across_every_column(code):
+        return None
+    dropped = [
+        f"{column.name} ({column.null_rate:.0%} of rows)"
+        for column in profile.columns
+        if not _named_in(column.name, code) and column.null_rate >= WHOLE_FRAME_NULL_RATE
+    ]
+    if not dropped:
+        return None
+    return Caveat(
+        code="whole-frame-drop",
+        severity=Severity.SERIOUS,
+        message=(
+            f"drop_nulls() over the whole frame also drops every row with a null in "
+            f"{_join(dropped)}, {_verb(dropped, 'a column', 'columns')} the code never uses. "
+            "Drop nulls only in the columns the answer uses."
+        ),
+    )
+
+
+def _drops_across_every_column(code: str) -> bool:
+    """Whether a ``drop_nulls()``/``dropna()`` with no subset runs on all of ``df``."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("drop_nulls", "dropna")
+            and not node.args
+            and not any(keyword.arg == "subset" for keyword in node.keywords)
+            and _keeps_every_column(node.func.value)
+        ):
+            return True
+    return False
+
+
+def _keeps_every_column(node: ast.expr) -> bool:
+    """Walk down a receiver: ``df`` itself, or ``df`` through row operations only."""
+    while True:
+        if isinstance(node, ast.Name):
+            return node.id == "df"
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _ROW_OPERATIONS
+        ):
+            node = node.func.value
+            continue
+        if isinstance(node, ast.Subscript):
+            if isinstance(node.value, ast.Attribute) and node.value.attr in ("loc", "iloc"):
+                if isinstance(node.slice, ast.Tuple):
+                    return False  # loc[rows, cols] picks columns
+                node = node.value.value
+                continue
+            if isinstance(node.slice, (ast.Constant, ast.List)):
+                return False  # df["col"], df[["a", "b"]]
+            node = node.value  # a boolean mask keeps every column
+            continue
+        return False
 
 
 def _multiple_comparisons(frame: pl.DataFrame | None) -> Caveat | None:
@@ -351,7 +573,7 @@ def _non_finite(frame: pl.DataFrame | None, value: Any) -> Caveat | None:
     return None
 
 
-def _empty_result(frame: pl.DataFrame | None) -> Caveat | None:
+def _empty_result(frame: pl.DataFrame | None, code: str = "") -> Caveat | None:
     """A column of nothing but nulls is not an answer.
 
     Polars returns null rather than raising when an aggregate meets a type it
@@ -359,10 +581,17 @@ def _empty_result(frame: pl.DataFrame | None) -> Caveat | None:
     produces one null per group and reports success. Observed exactly that: five
     departments, five nulls, verdict sound. Nothing downstream questioned it
     because nothing downstream was looking.
+
+    A column the code selected *for* being null is the exception: a list of the
+    orders whose satisfaction is missing is all null there by design.
     """
     if frame is None or frame.height == 0:
         return None
-    blank = [name for name in frame.columns if frame[name].null_count() == frame.height]
+    blank = [
+        name
+        for name in frame.columns
+        if frame[name].null_count() == frame.height and not _tests_for_nulls(name, code)
+    ]
     if not blank:
         return None
     whole = len(blank) == frame.width
@@ -430,22 +659,58 @@ def _ungrouped_result(
     if frame is None and value is None:
         return None
 
-    columns = {_normalise(column.name): column.name for column in profile.columns}
-    for match in _BREAKDOWN.finditer(question):
+    columns = {_normalise(column.name): column for column in profile.columns}
+    asked_for = {column.name for column in _columns_after(_WHICH, question, columns)}
+    for found in _columns_after(_BREAKDOWN, question, columns):
+        # "largest by revenue" ranks by a measure, and "which region ... by
+        # region" wants one region: both are answered by a single row.
+        if not _groups_rows(found) or found.name in asked_for:
+            continue
+        column = found.name
+        return Caveat(
+            code="ungrouped-result",
+            severity=Severity.SERIOUS,
+            message=(
+                f"the question asks for a breakdown by {column}, but the result "
+                f"is a single row. This is one overall figure, not one per "
+                f"{column}."
+            ),
+        )
+    return None
+
+
+def _columns_after(
+    pattern: re.Pattern[str], question: str, columns: dict[str, ColumnProfile]
+) -> list[ColumnProfile]:
+    """The column each match of ``pattern`` names, trying the longest phrase first."""
+    found = []
+    for match in pattern.finditer(question):
         words = match.group(1).split()
         for size in range(min(_BREAKDOWN_WORDS, len(words)), 0, -1):
             column = columns.get(_normalise(" ".join(words[:size])))
             if column is not None:
-                return Caveat(
-                    code="ungrouped-result",
-                    severity=Severity.SERIOUS,
-                    message=(
-                        f"the question asks for a breakdown by {column}, but the result "
-                        f"is a single row. This is one overall figure, not one per "
-                        f"{column}."
-                    ),
-                )
-    return None
+                found.append(column)
+                break
+    return found
+
+
+def _groups_rows(column: ColumnProfile) -> bool:
+    """Whether rows can be grouped by this column, rather than ranked by it."""
+    if column.schema.semantic in _GROUPING:
+        return True
+    if column.schema.dtype.startswith(("Int", "UInt")):
+        spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", column.name).lower()
+        return any(word in _PERIODS for word in re.findall(r"[a-z]+", spaced))
+    return False
+
+
+def _tests_for_nulls(column: str, code: str) -> bool:
+    """``pl.col("x").is_null()``, ``["x"].isna()`` or ``["x"].isnull()`` in the code."""
+    name = re.escape(column)
+    return bool(
+        re.search(rf"""pl\.col\(\s*["']{name}["']\s*\)\.is_null\(\)""", code)
+        or re.search(rf"""\[\s*["']{name}["']\s*\]\.(?:isna|isnull)\(\)""", code)
+    )
 
 
 def _normalise(text: str) -> str:

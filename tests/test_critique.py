@@ -8,6 +8,7 @@ critic that flags everything is as useless as one that flags nothing.
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 import httpx
@@ -139,6 +140,75 @@ def test_spearman_is_the_answer_so_it_is_not_flagged(tmp_path: Path) -> None:
     assert "correlation-outliers" not in _codes(caveats)
 
 
+def _leveraged(tmp_path: Path, rows: list[tuple[float, float]]):
+    """A profile and the source frame it came from, for the Pearson/Spearman check."""
+    frame = pl.DataFrame({"x": [r[0] for r in rows], "y": [r[1] for r in rows]})
+    path = tmp_path / "pairs.csv"
+    frame.write_csv(path)
+    profile, _ = profile_with_sample(sniff(path))
+    return profile, frame
+
+
+def test_three_rows_that_decide_pearson_are_flagged(tmp_path: Path) -> None:
+    # FIXES Q1
+    """0.1 % of the rows is below the outlier check's 1 %, and still moves Pearson."""
+    rng = random.Random(0)  # noqa: S311 - reproducible test data, not a secret
+    rows = [(rng.gauss(0, 1), rng.gauss(0, 1)) for _ in range(1000)]
+    profile, source = _leveraged(tmp_path, [*rows, (50.0, 50.0), (50.0, 50.0), (50.0, 50.0)])
+
+    caveats = review(
+        question="are x and y correlated?",
+        code='result = df.select(pl.corr("x", "y"))',
+        profile=profile,
+        source=source,
+    )
+
+    found = next(c for c in caveats if c.code == "spearman-gap")
+    assert found.severity is Severity.SERIOUS
+    assert "x" in found.message and "y" in found.message
+
+
+def test_a_clean_linear_pair_has_no_spearman_gap(tmp_path: Path) -> None:
+    # FIXES Q1
+    profile, source = _leveraged(tmp_path, [(float(i), 2.0 * i + 1) for i in range(200)])
+
+    caveats = review(
+        question="q", code='result = df.select(pl.corr("x", "y"))', profile=profile, source=source
+    )
+    assert "spearman-gap" not in _codes(caveats)
+
+
+def test_code_that_also_computes_spearman_has_no_spearman_gap(tmp_path: Path) -> None:
+    # FIXES Q1
+    rng = random.Random(0)  # noqa: S311 - reproducible test data, not a secret
+    rows = [(rng.gauss(0, 1), rng.gauss(0, 1)) for _ in range(1000)]
+    profile, source = _leveraged(tmp_path, [*rows, (50.0, 50.0), (50.0, 50.0), (50.0, 50.0)])
+
+    code = (
+        'result = df.select(pearson=pl.corr("x", "y"), '
+        'spearman=pl.corr("x", "y", method="spearman"))'
+    )
+    caveats = review(question="q", code=code, profile=profile, source=source)
+    assert "spearman-gap" not in _codes(caveats)
+
+
+def test_the_critic_agent_passes_the_source_frame_on(tmp_path: Path) -> None:
+    # FIXES Q1
+    rng = random.Random(0)  # noqa: S311 - reproducible test data, not a secret
+    rows = [(rng.gauss(0, 1), rng.gauss(0, 1)) for _ in range(1000)]
+    profile, source = _leveraged(tmp_path, [*rows, (50.0, 50.0), (50.0, 50.0), (50.0, 50.0)])
+    agent, _ = _critic(tmp_path, _judgement(True))
+
+    critique = agent.review(
+        question="q",
+        code='result = df.select(pl.corr("x", "y"))',
+        profile=profile,
+        frame=pl.DataFrame({"x": [0.7]}),
+        source=source,
+    )
+    assert "spearman-gap" in {c.code for c in critique.caveats}
+
+
 def test_a_mean_on_a_skewed_column_suggests_the_median(tmp_path: Path) -> None:
     body = "\n".join("1" for _ in range(200))
     profile, _ = _profile(tmp_path, f"v\n{body}\n50000\n60000\n70000\n")
@@ -147,6 +217,36 @@ def test_a_mean_on_a_skewed_column_suggests_the_median(tmp_path: Path) -> None:
 
     found = next(c for c in caveats if c.code == "mean-on-skewed")
     assert "median" in found.message
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'result = df.select(pl.col("revenue").sum() / pl.len())',
+        'result = df["revenue"].sum() / df.height',
+        'result = df["revenue"].sum() / len(df)',
+        'result = df.select(pl.col("revenue").sum() / pl.col("revenue").count())',
+        'result = float(np.nanmean(df["revenue"].to_numpy()))',
+        'result = float(np.average(df["revenue"].to_numpy()))',
+        'result = df.to_pandas().groupby("region")["revenue"].agg(np.mean)',
+        'result = df.to_pandas().groupby("region").agg({"revenue": "mean"})',
+    ],
+)
+def test_a_mean_written_by_hand_on_a_skewed_column_is_flagged(tmp_path: Path, code: str) -> None:
+    # FIXES Q14
+    rows = "\n".join(f"r{i % 3},1" for i in range(200))
+    profile, _ = _profile(tmp_path, f"region,revenue\n{rows}\nr0,50000\nr1,60000\nr2,70000\n")
+
+    assert "mean-on-skewed" in _codes(review(question="q", code=code, profile=profile))
+
+
+def test_a_mean_written_by_hand_on_a_symmetric_column_is_not(tmp_path: Path) -> None:
+    # FIXES Q14
+    rows = "\n".join(f"r{i % 3},{i % 10}" for i in range(200))
+    profile, _ = _profile(tmp_path, f"region,revenue\n{rows}\n")
+    code = 'result = df.select(pl.col("revenue").sum() / pl.len())'
+
+    assert "mean-on-skewed" not in _codes(review(question="q", code=code, profile=profile))
 
 
 def test_nulls_the_code_never_mentions_are_surfaced(tmp_path: Path) -> None:
@@ -169,6 +269,81 @@ def test_code_that_handles_its_nulls_is_not_lectured(tmp_path: Path) -> None:
 
     caveats = review(question="q", code='result = df.drop_nulls()["v"].mean()', profile=profile)
     assert "unacknowledged-nulls" not in _codes(caveats)
+
+
+def test_pandas_null_handling_is_recognised(tmp_path: Path) -> None:
+    # FIXES Q4
+    rows = "\n".join(f"r{i % 3},{'' if i % 4 == 3 else i}" for i in range(60))
+    profile, _ = _profile(tmp_path, f"region,satisfaction\n{rows}\n")
+
+    code = "result = df.dropna(subset=['satisfaction'])['satisfaction'].mean()"
+    assert "unacknowledged-nulls" not in _codes(review(question="q", code=code, profile=profile))
+
+
+def _gappy(tmp_path: Path):
+    """satisfaction is missing in 23 rows of 100; revenue is complete."""
+    rows = "\n".join(f"r{i % 3},{i * 2},{'' if i % 100 >= 77 else i % 10}" for i in range(100))
+    return _profile(tmp_path, f"region,revenue,satisfaction\n{rows}\n")
+
+
+def test_nulls_filled_with_a_constant_are_flagged(tmp_path: Path) -> None:
+    # FIXES Q2
+    profile, _ = _gappy(tmp_path)
+    code = 'result = df["satisfaction"].fill_null(0).mean()'
+
+    found = next(
+        c for c in review(question="q", code=code, profile=profile) if c.code == "imputed-nulls"
+    )
+    assert found.severity is Severity.SERIOUS
+    assert "satisfaction" in found.message
+
+
+def test_filling_with_a_strategy_is_not_a_constant(tmp_path: Path) -> None:
+    # FIXES Q2
+    profile, _ = _gappy(tmp_path)
+    code = 'result = df["satisfaction"].fill_null(strategy="mean").mean()'
+    assert "imputed-nulls" not in _codes(review(question="q", code=code, profile=profile))
+
+
+def test_filling_a_column_with_no_nulls_is_harmless(tmp_path: Path) -> None:
+    # FIXES Q2
+    profile, _ = _gappy(tmp_path)
+    code = 'result = df["revenue"].fill_null(0).mean()'
+    assert "imputed-nulls" not in _codes(review(question="q", code=code, profile=profile))
+
+
+@pytest.fixture
+def notes(tmp_path: Path):
+    """``notes`` is empty in 88 rows of 100, and no snippet below names it."""
+    rows = "\n".join(f"{i % 3},{i % 10},{'' if i % 100 >= 12 else 'call back'}" for i in range(100))
+    return _profile(tmp_path, f"a,satisfaction,notes\n{rows}\n")
+
+
+def test_drop_nulls_over_the_whole_frame_is_flagged(notes) -> None:
+    # FIXES Q3
+    """It keeps every column, so the mostly-empty one decides which rows survive."""
+    profile, _ = notes
+    code = 'result = df.filter(pl.col("a") == 1).drop_nulls()["satisfaction"].mean()'
+
+    found = next(
+        c for c in review(question="q", code=code, profile=profile) if c.code == "whole-frame-drop"
+    )
+    assert found.severity is Severity.SERIOUS
+    assert "notes" in found.message and "88%" in found.message
+
+
+def test_drop_nulls_on_one_column_is_not_whole_frame(notes) -> None:
+    # FIXES Q3
+    profile, _ = notes
+    code = 'result = df["satisfaction"].drop_nulls().mean()'
+    assert "whole-frame-drop" not in _codes(review(question="q", code=code, profile=profile))
+
+
+def test_drop_nulls_with_a_subset_is_not_whole_frame(notes) -> None:
+    # FIXES Q3
+    profile, _ = notes
+    code = 'result = df.drop_nulls(subset=["satisfaction"])["satisfaction"].mean()'
+    assert "whole-frame-drop" not in _codes(review(question="q", code=code, profile=profile))
 
 
 def test_forty_p_values_in_one_table_is_a_multiple_comparison_problem(sales) -> None:
@@ -450,6 +625,56 @@ def test_a_rate_is_not_mistaken_for_a_breakdown(yearly) -> None:
     assert "ungrouped-result" not in _codes(caveats)
 
 
+def test_by_a_measure_is_a_ranking_not_a_breakdown(sales) -> None:
+    # FIXES Q4
+    """ "largest by revenue" orders the regions; one row is the right answer."""
+    profile, _ = sales
+    caveats = review(
+        question="Which region is the largest by revenue?",
+        code='result = df.group_by("region").agg(pl.col("revenue").sum()).top_k(1, by="revenue")',
+        profile=profile,
+        frame=pl.DataFrame({"region": ["r3"], "revenue": [1500.0]}),
+    )
+    assert "ungrouped-result" not in _codes(caveats)
+
+
+def test_by_a_category_is_still_a_breakdown(sales) -> None:
+    # FIXES Q4
+    profile, _ = sales
+    caveats = review(
+        question="Average revenue by region",
+        code='result = df["revenue"].mean()',
+        profile=profile,
+        value=88.5,
+    )
+    assert "ungrouped-result" in _codes(caveats)
+
+
+def test_which_column_by_that_column_is_one_row_by_design(sales) -> None:
+    # FIXES Q4
+    profile, _ = sales
+    caveats = review(
+        question="Which region has the highest margin by region?",
+        code="x",
+        profile=profile,
+        frame=pl.DataFrame({"region": ["r3"], "margin": [59.5]}),
+    )
+    assert "ungrouped-result" not in _codes(caveats)
+
+
+def test_a_year_column_is_still_a_breakdown_though_it_is_a_number(yearly) -> None:
+    # FIXES Q4
+    """Whole-number periods group rows; they are not measures."""
+    profile, _ = yearly
+    caveats = review(
+        question="What is the average number of compliance violations by year?",
+        code="x",
+        profile=profile,
+        value=12.3,
+    )
+    assert "ungrouped-result" in _codes(caveats)
+
+
 def test_a_question_with_no_grouping_word_is_left_alone(yearly) -> None:
     profile, _ = yearly
     caveats = review(
@@ -553,6 +778,33 @@ def test_a_partly_null_column_is_left_alone(sales) -> None:
     assert "empty-result" not in _codes(
         review(question="q", code="x", profile=profile, frame=frame)
     )
+
+
+def test_listing_the_rows_where_a_column_is_missing_is_not_empty(sales) -> None:
+    # FIXES Q4
+    """The blank column is the point of the answer, not a failed aggregate."""
+    profile, _ = sales
+    frame = pl.DataFrame(
+        {"order_id": [100007, 100219], "satisfaction": pl.Series([None, None], dtype=pl.Float64)}
+    )
+    for code in (
+        'result = df.filter(pl.col("satisfaction").is_null()).select("order_id", "satisfaction")',
+        "result = df[df['satisfaction'].isna()][['order_id', 'satisfaction']]",
+        'result = df[df["satisfaction"].isnull()][["order_id", "satisfaction"]]',
+    ):
+        assert "empty-result" not in _codes(
+            review(question="q", code=code, profile=profile, frame=frame)
+        ), code
+
+
+def test_an_aggregate_of_text_is_still_empty(sales) -> None:
+    # FIXES Q4
+    profile, _ = sales
+    frame = pl.DataFrame(
+        {"region": ["a", "b"], "text_col": pl.Series([None, None], dtype=pl.String)}
+    )
+    code = 'result = df.group_by("region").agg(pl.col("text_col").mean())'
+    assert "empty-result" in _codes(review(question="q", code=code, profile=profile, frame=frame))
 
 
 def test_an_empty_result_sends_the_snippet_back(tmp_path: Path, sales) -> None:

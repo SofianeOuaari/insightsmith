@@ -7,6 +7,7 @@ list of assumptions made along the way, never a bare format string.
 
 from __future__ import annotations
 
+import codecs
 import csv
 import gzip
 import json
@@ -167,6 +168,14 @@ _TRUSTED_ENCODINGS: Final = frozenset(
 )
 # Above this share of bytes >= 0x80, the text really may be multi-byte.
 _SPARSE_HIGH_BYTES: Final = 0.05
+# Bytes cp1250 reads as a Central European letter where cp1252 has a symbol, an
+# unassigned byte, or a letter Western text hardly uses: Ł ł ś ż ź ą Ą Ż and the
+# rest. 0xA3 counts only before a letter, because in cp1252 it is £ before a price.
+_CP1250_LETTERS: Final = re.compile(
+    rb"[\x8c\x8d\x8f\x9c\x9d\x9f\xa5\xaf\xb3\xb9\xbc\xbe\xbf]|\xa3(?=[A-Za-z\x80-\xff])"
+)
+# Formats whose bytes are text a later sample can contradict.
+_TEXT_FORMATS: Final = frozenset({Format.CSV, Format.TSV, Format.JSON, Format.JSONL})
 
 _NUM_COMMA_THOUSANDS: Final = re.compile(r"^-?\d{1,3}(,\d{3})+(\.\d+)?$")
 _NUM_DOT_THOUSANDS: Final = re.compile(r"^-?\d{1,3}(\.\d{3})+(,\d+)?$")
@@ -207,8 +216,52 @@ def sniff(
         )
 
     spec = _detect(p, head, sample_bytes=sample_bytes, probe_lines=probe_lines)
+    if spec.encoding == "ascii" and spec.compression is Compression.NONE:
+        _check_later_bytes(p, spec, sample_bytes)
     _reconcile_extension(spec, ext_format)
     return spec
+
+
+def _check_later_bytes(path: Path, spec: SourceSpec, sample_bytes: int) -> None:
+    """Look at the middle and the end before trusting an ASCII head.
+
+    A file with 14.8 KB of ASCII and then ``Café Müller`` in cp1252 sniffed as
+    ascii from its first 8 KB, and loading then failed on "invalid utf-8
+    sequence". Later bytes that are valid UTF-8 need nothing, since polars reads
+    UTF-8 natively; bytes that are not decide the encoding instead.
+    """
+    if spec.format not in _TEXT_FORMATS:
+        return
+    size = path.stat().st_size
+    if size <= sample_bytes:
+        return
+    with path.open("rb") as fh:
+        for offset in (size // 2, max(sample_bytes, size - sample_bytes)):
+            fh.seek(offset)
+            chunk = fh.read(sample_bytes)
+            if _is_utf8(chunk):
+                continue
+            encoding, _, _ = _decode(chunk)
+            if encoding in {"ascii", "utf-8"}:
+                encoding = "cp1252"
+            spec.encoding = encoding
+            spec.warnings.append(
+                f"the first {sample_bytes // 1024} KB are ASCII but later bytes are not "
+                f"UTF-8; read as {encoding}"
+            )
+            return
+
+
+def _is_utf8(chunk: bytes) -> bool:
+    """Whether a slice taken from inside a file is UTF-8, cut sequences forgiven."""
+    start = 0
+    while start < min(len(chunk), 3) and 0x80 <= chunk[start] <= 0xBF:
+        start += 1  # the tail of a character that began before the slice
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(chunk[start:], final=False)
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def _extension_hint(path: Path) -> tuple[Format | None, Compression]:
@@ -413,6 +466,13 @@ def _decode(head: bytes) -> tuple[str, str, list[str]]:
 
     encoding = str(match.encoding).replace("_", "-")
     warnings: list[str] = []
+
+    # charset-normalizer says cp1250 for plenty of Western text too, so it is
+    # believed only when a byte is there that cp1250 reads as a letter and
+    # cp1252 does not. Otherwise "Łódź" came out as "£ódŸ".
+    if encoding == "cp1250" and _CP1250_LETTERS.search(head):
+        warnings.append("encoding detected as cp1250")
+        return encoding, str(match), warnings
 
     # On short samples charset-normalizer will happily pick an MS-DOS codepage
     # (cp775) or a CJK codec (gb18030) for what is plainly Western text with two
@@ -653,6 +713,11 @@ def _numeric_conventions(fields: list[str], delimiter: str) -> tuple[str, str | 
     if comma_grouped or dot_grouped:
         if comma_grouped >= dot_grouped:
             return ".", ","
+        if _one_dot_each(fields):
+            # 0.125 and 10.500 match 1.234 as well as a thousands group does.
+            # With never a second dot and no comma anywhere, nothing says the dot
+            # groups thousands, and a decimal point is by far the commoner reading.
+            return ".", None
         return ",", "."
 
     comma_decimal = sum(bool(_NUM_COMMA_DECIMAL.match(f)) for f in fields)
@@ -660,6 +725,12 @@ def _numeric_conventions(fields: list[str], delimiter: str) -> tuple[str, str | 
     if delimiter != "," and comma_decimal > dot_decimal:
         return ",", None
     return ".", None
+
+
+def _one_dot_each(fields: list[str]) -> bool:
+    """Every number with a separator has exactly one dot and no comma."""
+    marked = [f for f in fields if _looks_numeric(f) and ("." in f or "," in f)]
+    return all(f.count(".") == 1 and "," not in f for f in marked)
 
 
 def _reconcile_extension(spec: SourceSpec, ext_format: Format | None) -> None:

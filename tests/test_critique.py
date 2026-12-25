@@ -273,6 +273,40 @@ def test_filling_a_column_with_no_nulls_is_harmless(tmp_path: Path) -> None:
     assert "imputed-nulls" not in _codes(review(question="q", code=code, profile=profile))
 
 
+@pytest.fixture
+def notes(tmp_path: Path):
+    """``notes`` is empty in 88 rows of 100, and no snippet below names it."""
+    rows = "\n".join(f"{i % 3},{i % 10},{'' if i % 100 >= 12 else 'call back'}" for i in range(100))
+    return _profile(tmp_path, f"a,satisfaction,notes\n{rows}\n")
+
+
+def test_drop_nulls_over_the_whole_frame_is_flagged(notes) -> None:
+    # FIXES Q3
+    """It keeps every column, so the mostly-empty one decides which rows survive."""
+    profile, _ = notes
+    code = 'result = df.filter(pl.col("a") == 1).drop_nulls()["satisfaction"].mean()'
+
+    found = next(
+        c for c in review(question="q", code=code, profile=profile) if c.code == "whole-frame-drop"
+    )
+    assert found.severity is Severity.SERIOUS
+    assert "notes" in found.message and "88%" in found.message
+
+
+def test_drop_nulls_on_one_column_is_not_whole_frame(notes) -> None:
+    # FIXES Q3
+    profile, _ = notes
+    code = 'result = df["satisfaction"].drop_nulls().mean()'
+    assert "whole-frame-drop" not in _codes(review(question="q", code=code, profile=profile))
+
+
+def test_drop_nulls_with_a_subset_is_not_whole_frame(notes) -> None:
+    # FIXES Q3
+    profile, _ = notes
+    code = 'result = df.drop_nulls(subset=["satisfaction"])["satisfaction"].mean()'
+    assert "whole-frame-drop" not in _codes(review(question="q", code=code, profile=profile))
+
+
 def test_forty_p_values_in_one_table_is_a_multiple_comparison_problem(sales) -> None:
     """§8: "is a significant p-value the product of 40 untracked comparisons"."""
     profile, _ = sales

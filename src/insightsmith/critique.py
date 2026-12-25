@@ -20,6 +20,7 @@ leaves the machine.
 
 from __future__ import annotations
 
+import ast
 import itertools
 import re
 from dataclasses import dataclass, field
@@ -52,6 +53,8 @@ SPEARMAN_GAP: Final = 0.3
 SKEW_LIMIT: Final = 2.0
 #: Null rate worth mentioning when the code never acknowledges it.
 NULL_RATE: Final = 0.05
+#: Null rate of an unused column at which a whole-frame drop loses real rows.
+WHOLE_FRAME_NULL_RATE: Final = 0.2
 #: This many p-values in one table is a multiple-comparison problem.
 MANY_COMPARISONS: Final = 10
 #: Points needed before a line is a trend rather than two dots.
@@ -63,6 +66,26 @@ _BREAKDOWN = re.compile(
 )
 #: How many words after the grouping word may name a column ("market size").
 _BREAKDOWN_WORDS: Final = 3
+#: Calls that keep every column of the frame they are called on.
+_ROW_OPERATIONS: Final = frozenset(
+    {
+        "filter",
+        "sort",
+        "sort_values",
+        "with_columns",
+        "head",
+        "tail",
+        "sample",
+        "unique",
+        "query",
+        "reset_index",
+        "assign",
+        "copy",
+        "drop_duplicates",
+        "slice",
+        "limit",
+    }
+)
 #: A null fill with a literal: ``fill_null(0)``, ``fillna("")``, ``fill_null(value=None)``.
 _CONSTANT_FILL = re.compile(
     r"\b(?:fill_null|fillna)\(\s*(?:value\s*=\s*)?(?:-?\d|['\"]|True|False|None)"
@@ -147,6 +170,7 @@ def review(
         _mean_on_skewed(code, profile),
         _unacknowledged_nulls(code, profile),
         _imputed_nulls(code, profile),
+        _whole_frame_drop(code, profile),
         _multiple_comparisons(frame),
         _non_finite(frame, value),
         _short_trend(question, frame),
@@ -377,6 +401,78 @@ def _imputed_nulls(code: str, profile: Profile) -> Caveat | None:
             "and say how."
         ),
     )
+
+
+def _whole_frame_drop(code: str, profile: Profile) -> Caveat | None:
+    """``drop_nulls()`` on every column drops rows for columns the code never uses.
+
+    ``df.filter(...).drop_nulls()["satisfaction"]`` also dropped every row whose
+    ``notes`` was empty, 88 % of them, and the t statistic came out a third of
+    its real size. Any mention of ``drop_nulls`` silences the null check, so
+    this one looks at what the drop was called on.
+    """
+    if not _drops_across_every_column(code):
+        return None
+    dropped = [
+        f"{column.name} ({column.null_rate:.0%} of rows)"
+        for column in profile.columns
+        if not _named_in(column.name, code) and column.null_rate >= WHOLE_FRAME_NULL_RATE
+    ]
+    if not dropped:
+        return None
+    return Caveat(
+        code="whole-frame-drop",
+        severity=Severity.SERIOUS,
+        message=(
+            f"drop_nulls() over the whole frame also drops every row with a null in "
+            f"{_join(dropped)}, {_verb(dropped, 'a column', 'columns')} the code never uses. "
+            "Drop nulls only in the columns the answer uses."
+        ),
+    )
+
+
+def _drops_across_every_column(code: str) -> bool:
+    """Whether a ``drop_nulls()``/``dropna()`` with no subset runs on all of ``df``."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("drop_nulls", "dropna")
+            and not node.args
+            and not any(keyword.arg == "subset" for keyword in node.keywords)
+            and _keeps_every_column(node.func.value)
+        ):
+            return True
+    return False
+
+
+def _keeps_every_column(node: ast.expr) -> bool:
+    """Walk down a receiver: ``df`` itself, or ``df`` through row operations only."""
+    while True:
+        if isinstance(node, ast.Name):
+            return node.id == "df"
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _ROW_OPERATIONS
+        ):
+            node = node.func.value
+            continue
+        if isinstance(node, ast.Subscript):
+            if isinstance(node.value, ast.Attribute) and node.value.attr in ("loc", "iloc"):
+                if isinstance(node.slice, ast.Tuple):
+                    return False  # loc[rows, cols] picks columns
+                node = node.value.value
+                continue
+            if isinstance(node.slice, (ast.Constant, ast.List)):
+                return False  # df["col"], df[["a", "b"]]
+            node = node.value  # a boolean mask keeps every column
+            continue
+        return False
 
 
 def _multiple_comparisons(frame: pl.DataFrame | None) -> Caveat | None:

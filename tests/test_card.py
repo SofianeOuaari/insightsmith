@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 from insightsmith.io.sniff import sniff
@@ -301,6 +302,57 @@ def test_sensitive_numbers_and_dates_keep_only_their_shape(tmp_path: Path) -> No
     assert "49151123456" not in body
     assert "1960-01-10" not in body and "1989-" not in body
     assert "stats" in entries["spend"], "a harmless column keeps its statistics"
+
+
+def _date_range(path: Path, column: str) -> list[str]:
+    card = _card(path)
+    return next(entry for entry in card.columns if entry["name"] == column)["range"]
+
+
+def test_an_iso_text_date_keeps_its_own_format_on_the_card(tmp_path: Path) -> None:
+    # FIXES Q9
+    """A range of `2025-01-01 00:00:00` taught coders a format that nulls every value.
+
+    The column is called ``date`` because csv.Sniffer reads a header the same
+    length as every value (``order_date``, ``2025-01-29``) as one more data row.
+    """
+    path = tmp_path / "orders.csv"
+    regions = ["North", "South", "East"]
+    rows = "\n".join(
+        f"{100000 + i},2025-{1 + i % 12:02d}-{1 + i % 28:02d},{regions[i % 3]}" for i in range(120)
+    )
+    path.write_text(f"order_id,date,region\n{rows}\n", encoding="utf-8")
+
+    assert _date_range(path, "date") == ["2025-01-01", "2025-12-28"]
+
+
+def test_a_dotted_text_date_keeps_its_own_format_on_the_card(tmp_path: Path) -> None:
+    # FIXES Q9
+    path = tmp_path / "orders_eu.csv"
+    regions = ["North", "South", "East"]
+    rows = "\n".join(
+        f"{100000 + i};{1 + i % 28:02d}.{1 + i % 12:02d}.2025;{regions[i % 3]}" for i in range(120)
+    )
+    path.write_text(f"order_id;date;region\n{rows}\n", encoding="utf-8")
+
+    assert _date_range(path, "date") == ["01.01.2025", "28.12.2025"]
+
+
+def test_a_native_date_column_is_unchanged(tmp_path: Path) -> None:
+    # FIXES Q9
+    import datetime
+
+    path = tmp_path / "orders.parquet"
+    pl.DataFrame(
+        {
+            "order_id": list(range(60)),
+            "order_date": [
+                datetime.date(2025, 1, 1) + datetime.timedelta(days=i) for i in range(60)
+            ],
+        }
+    ).write_parquet(path)
+
+    assert _date_range(path, "order_date") == ["2025-01-01", "2025-03-01"]
 
 
 def test_top_values_that_look_like_contact_data_are_redacted(tmp_path: Path) -> None:

@@ -192,7 +192,7 @@ def _column_profile(frame: pl.DataFrame, schema: ColumnSchema, estimated: bool) 
         # be summarised; genuine date dtypes are already usable.
         if schema.temporal_format is not None:
             series = series.str.to_datetime(schema.temporal_format, strict=False)
-        out.temporal = temporal_stats(series)
+        out.temporal = temporal_stats(series, schema.temporal_format)
     elif schema.semantic is SemanticType.TEXT:
         out.text = text_stats(series)
     elif schema.semantic in {SemanticType.CATEGORICAL, SemanticType.BOOLEAN}:

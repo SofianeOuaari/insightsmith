@@ -6,7 +6,6 @@
 
 **An agentic data consultant that runs on your own machine.**
 
-[![PyPI](https://img.shields.io/pypi/v/insightsmith.svg)](https://pypi.org/project/insightsmith/)
 [![Python](https://img.shields.io/pypi/pyversions/insightsmith.svg)](https://pypi.org/project/insightsmith/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -180,7 +179,7 @@ sample and re-running will not reproduce the numbers.
 
 ```bash
 ismith doctor        # GPU, RAM, and the models that fit
-ismith models        # which model answers as coder, critic, narrator
+ismith models        # which model answers as planner, coder, critic
 ```
 
 Both also show how much memory each model you configured needs. Before the

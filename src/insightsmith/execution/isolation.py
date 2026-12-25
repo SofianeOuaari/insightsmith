@@ -70,6 +70,9 @@ _PROBE_TIMEOUT: Final = 60
 #: What the trial run proves: Python starts, and the one library every runner
 #: imports loads with its native code.
 _PROBE_SOURCE: Final = "import polars"
+#: Links followed on the way to the interpreter before giving up, as the kernel
+#: gives up on a path after 40.
+_MAX_LINK_HOPS: Final = 40
 
 
 def bwrap_command(binary: str, work: Path, command: Sequence[str]) -> list[str]:
@@ -104,7 +107,8 @@ def bwrap_command(binary: str, work: Path, command: Sequence[str]) -> list[str]:
             argv += ["--ro-bind", path, path]
     for path in _SYSTEM_FILES:
         argv += ["--ro-bind-try", path, path]
-    for path in _python_roots():
+    roots = _python_roots()
+    for path in [*roots, *_links_into(roots)]:
         argv += ["--ro-bind", path, path]
     argv += [
         "--bind",
@@ -247,6 +251,55 @@ def _python_roots() -> list[str]:
         if not any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in roots):
             roots.append(path)
     return roots
+
+
+def _links_into(roots: Sequence[str]) -> list[str]:
+    """Links on the way to the interpreter that lead into ``roots`` from outside.
+
+    The interpreter is often reached through a link outside every bound
+    directory: a uv venv's python points into ``cpython-3.13-linux-x86_64-gnu``,
+    a link to ``cpython-3.13.18-linux-x86_64-gnu``, and newer Pythons report only
+    the second. Bound at its own path, such a link resolves inside as it does
+    outside, and shows nothing that is not bound already.
+
+    The interpreter's path is walked as the kernel will walk it in the sandbox.
+    A link inside a bound directory is there as a link, and is followed. A link
+    that leads anywhere else is never bound: inside, it is a plain directory
+    holding only what is bound beneath it. So ``/home -> /var/home`` cannot bring
+    a home directory in.
+    """
+    bound = [*roots, "/usr"]
+    real_roots = [os.path.realpath(root) for root in bound]
+    recreated = {path for path in _SYSTEM_DIRS if Path(path).is_symlink()}
+    extra: list[str] = []
+    pending = [sys.executable, getattr(sys, "_base_executable", "")]
+    seen: set[str] = set()
+    while pending and len(seen) < _MAX_LINK_HOPS:
+        path = pending.pop()
+        if not path or not Path(path).is_absolute() or path in seen:
+            continue
+        seen.add(path)
+        parts = Path(path).parts
+        current = Path(parts[0])
+        for index, part in enumerate(parts[1:], start=1):
+            current = current / part
+            literal = str(current)
+            if not current.is_symlink() or literal in bound:
+                continue  # a bind's own path is a directory inside, never a link
+            if literal in recreated or any(_inside(literal, root) for root in bound):
+                rest = parts[index + 1 :]
+                pending.append(os.path.normpath(current.parent.joinpath(current.readlink(), *rest)))
+                break
+            real = os.path.realpath(current)
+            if any(real == root or _inside(real, root) for root in real_roots):
+                extra.append(literal)
+                bound.append(literal)
+    return extra
+
+
+def _inside(path: str, root: str) -> bool:
+    """Whether ``path`` lies strictly below ``root``."""
+    return path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def _too_broad(roots: Sequence[str]) -> str | None:

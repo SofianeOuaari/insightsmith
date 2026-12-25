@@ -380,3 +380,88 @@ def test_packages_chained_in_from_another_environment_are_bound(
 
     assert str(chained.resolve()) in read_only
     assert str(project.resolve()) not in read_only, "a script's own folder is not a library"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs privileges")
+def test_a_link_into_the_python_installation_is_bound_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # X1 follow-up: uv's managed Pythons sit behind a minor-version link
+    # (cpython-3.13-... -> cpython-3.13.18-...), and a venv's python points
+    # through it. Python 3.13.18 reports only the real folder, so the link was
+    # never bound and bubblewrap could not find the interpreter (CI, 1.0.0).
+    real = tmp_path / "cpython-3.13.18"
+    (real / "bin").mkdir(parents=True)
+    (real / "bin" / "python3.13").touch()
+    (real / "bin" / "python3").symlink_to("python3.13")
+    minor = tmp_path / "cpython-3.13"
+    minor.symlink_to(real)
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").symlink_to(minor / "bin" / "python3")
+    monkeypatch.setattr(sys, "executable", str(venv / "bin" / "python"))
+    monkeypatch.setattr(sys, "_base_executable", str(minor / "bin" / "python3.13"))
+    monkeypatch.setattr(isolation, "_python_roots", lambda: [str(venv), str(real)])
+
+    argv = bwrap_command("bwrap", tmp_path / "work", ["python"])
+    read_only = [src for flag, src in pairwise(argv) if flag == "--ro-bind"]
+
+    assert str(minor) in read_only
+    assert read_only.count(str(minor)) == 1
+    assert argv.index(str(minor)) < argv.index("--bind"), "bound before the root is sealed"
+    assert str(venv / "bin" / "python") not in read_only, "a bound folder already has its links"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs privileges")
+def test_a_link_to_somewhere_unbound_is_never_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # X1 follow-up: some systems link /home to /var/home. Binding that link
+    # would bring every home directory in; inside, it must stay a plain folder
+    # holding only what is bound beneath it.
+    var_home = tmp_path / "var" / "home" / "me"
+    real = var_home / "python" / "cpython-3.13.18"
+    (real / "bin").mkdir(parents=True)
+    (real / "bin" / "python3.13").touch()
+    (var_home / "python" / "cpython-3.13").symlink_to(real)
+    home = tmp_path / "home"
+    home.symlink_to(tmp_path / "var" / "home")
+    (var_home / "venv" / "bin").mkdir(parents=True)
+    minor_via_home = home / "me" / "python" / "cpython-3.13"
+    (var_home / "venv" / "bin" / "python").symlink_to(minor_via_home / "bin" / "python3.13")
+    venv = home / "me" / "venv"
+    monkeypatch.setattr(sys, "executable", str(venv / "bin" / "python"))
+    monkeypatch.setattr(sys, "_base_executable", "")
+    roots = [str(venv), str(var_home / "venv"), str(real)]
+    monkeypatch.setattr(isolation, "_python_roots", lambda: roots)
+
+    argv = bwrap_command("bwrap", tmp_path / "work", ["python"])
+    read_only = [src for flag, src in pairwise(argv) if flag == "--ro-bind"]
+
+    assert str(home) not in read_only
+    assert str(minor_via_home) in read_only, "the path the venv names must resolve inside"
+
+
+def test_python_reached_through_an_unbound_folder_link_still_starts(
+    bwrap: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # X1 follow-up: the same situation, run for real. The link is to the whole
+    # installation, as uv's is, so Python finds its library through it too.
+    interpreter = Path(sys.executable).resolve()
+    link = tmp_path / "minor-version"
+    link.symlink_to(interpreter.parent.parent)
+    via_link = str(link / interpreter.parent.name / interpreter.name)
+    monkeypatch.setattr(sys, "executable", via_link)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        bwrap_command(bwrap, work, [via_link, "-I", "-c", "print('started')"]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "started"

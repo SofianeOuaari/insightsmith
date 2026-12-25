@@ -16,7 +16,7 @@ Two rules the renderer enforces rather than trusts:
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Final
 
@@ -33,6 +33,10 @@ MAX_CATEGORIES: Final = 20
 _SINGLE_BAR: Final = 0.62
 _BAR_GROUP: Final = 0.8
 _OTHER: Final = "other"
+#: Joins the values of several key columns into one series name.
+_KEY_JOIN: Final = " · "
+#: Why a one-row result gets no chart, wherever that is decided.
+SINGLE_ROW: Final = "the result is a single row, so a chart would have nothing to compare it with"
 
 
 class Form(str, Enum):
@@ -83,6 +87,7 @@ def render_png(spec: ChartSpec, frame: pl.DataFrame, *, mode: str = "light") -> 
     theme = theme_for(mode)
     from insightsmith.viz.theme import matplotlib_rc
 
+    spec, frame = _arrange(spec, frame)
     data = _prepare(spec, frame)
     with plt.rc_context(matplotlib_rc(theme)):
         figure, axes = plt.subplots(figsize=(8, 4.5), dpi=144)
@@ -104,6 +109,7 @@ def render_html(spec: ChartSpec, frame: pl.DataFrame, *, mode: str = "light") ->
     theme = theme_for(mode)
     from insightsmith.viz.theme import plotly_template
 
+    spec, frame = _arrange(spec, frame)
     data = _prepare(spec, frame)
     parts = _split(spec, data)
     form = _effective_form(spec, parts)
@@ -176,6 +182,42 @@ def render_html(spec: ChartSpec, frame: pl.DataFrame, *, mode: str = "light") ->
 # --------------------------------------------------------------------------- #
 # shared preparation
 # --------------------------------------------------------------------------- #
+
+
+def _arrange(spec: ChartSpec, frame: pl.DataFrame) -> tuple[ChartSpec, pl.DataFrame]:
+    """Refuse a result no chart can show, and split one with several keys.
+
+    One row is a number, not a chart: it was drawn as an empty scatter. A
+    region x segment x month table drawn as one line per segment zig-zags
+    through the regions inside every month, because each (region, segment)
+    pair is its own line. Past the palette's cap there are too many of those to
+    tell apart, and folding the rest into "other" would hide which is which, so
+    nothing is drawn.
+    """
+    if frame.height < 2:
+        raise ValueError(SINGLE_ROW)
+    keys = [
+        name
+        for name, dtype in frame.schema.items()
+        if name not in {spec.x, spec.y} and not dtype.is_numeric()
+    ]
+    if len(keys) < 2:
+        return spec, frame
+    label = _KEY_JOIN.join(keys)
+    combined = frame.with_columns(
+        pl.concat_str([pl.col(key).cast(pl.String) for key in keys], separator=_KEY_JOIN).alias(
+            label
+        )
+    )
+    count = combined[label].drop_nulls().n_unique()
+    cap = SCATTER_MAX_SERIES if spec.form is Form.SCATTER else MAX_SERIES
+    if count > cap:
+        msg = (
+            f"the result has {count} combinations of {', '.join(keys)}, more than the "
+            f"{cap} series one chart can keep apart"
+        )
+        raise ValueError(msg)
+    return replace(spec, series=label), combined
 
 
 def _prepare(spec: ChartSpec, frame: pl.DataFrame) -> pl.DataFrame:

@@ -78,8 +78,24 @@ jobs:
         run: uv pip install fireducks
         continue-on-error: true
 
+      # OS isolation of generated code is Linux-only and needs bubblewrap.
+      # Installed here so every Linux job runs the isolated path, and required
+      # by the tests there so a sandbox that stops working fails the run rather
+      # than skipping. Ubuntu 24.04 can refuse unprivileged user namespaces
+      # through AppArmor; if bubblewrap cannot start, lift that on the runner.
+      - name: install bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          bwrap --unshare-all --ro-bind / / true \
+            || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+
       - name: pytest
         run: uv run pytest --cov=insightsmith --cov-report=xml
+        env:
+          INSIGHTSMITH_TEST_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}
 
       - name: upload coverage
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'

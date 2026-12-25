@@ -9,6 +9,7 @@ __all__ = [
     "BudgetError",
     "ConfigError",
     "InsightsmithError",
+    "IsolationError",
     "MissingDependencyError",
     "ProviderError",
     "UnsupportedFormatError",
@@ -44,6 +45,10 @@ class ProviderError(InsightsmithError):
 
 class BudgetError(InsightsmithError):
     """The session's spending cap was reached."""
+
+
+class IsolationError(InsightsmithError):
+    """OS isolation is required by the configuration and cannot be had here."""
 
 
 class MissingDependencyError(InsightsmithError):

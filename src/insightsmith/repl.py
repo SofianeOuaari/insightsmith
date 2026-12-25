@@ -194,7 +194,9 @@ def _answer(
                 status.start()
 
         try:
-            answer = CoderAgent(router=router, engine=state.engine).answer(
+            answer = CoderAgent(
+                router=router, engine=state.engine, isolation=state.isolation
+            ).answer(
                 state.card,
                 state.frame,
                 question,

@@ -6,6 +6,7 @@ import dataclasses
 import json
 import platform
 import shutil
+import sys
 from collections.abc import Callable
 from enum import Enum
 from functools import cache, partial
@@ -27,7 +28,8 @@ from insightsmith.agents.narrator import NarratorAgent, readable
 from insightsmith.config import DEFAULT_CONFIG_PATH, Config, ensure_config, load_config
 from insightsmith.critique import Critique, Verdict
 from insightsmith.engine import Engine
-from insightsmith.errors import InsightsmithError, ProviderError
+from insightsmith.errors import InsightsmithError, IsolationError, ProviderError
+from insightsmith.execution.isolation import Isolation, required_message, unavailable_reason
 from insightsmith.hardware.accel import Accelerator, detect_accelerators, detect_installed_models
 from insightsmith.hardware.probe import SystemInfo, probe_system, run_command, stream_command
 from insightsmith.hardware.recommend import (
@@ -234,9 +236,13 @@ def ask(
     status = errors if as_json else console
     card = build_card(result, sample)
     try:
-        chosen = engine or _configured(status).engine
+        config = _configured(status)
+        chosen = engine or config.engine
+        isolation = _check_isolation(config)
         _warm_up(Router(), "coder", force=force)
-        answer = CoderAgent(router=Router(), guide=guide, engine=chosen, recipes=recipes).answer(
+        answer = CoderAgent(
+            router=Router(), guide=guide, engine=chosen, recipes=recipes, isolation=isolation
+        ).answer(
             card,
             sample,
             question,
@@ -453,11 +459,13 @@ def forge(
         _fail(f"could not parse {path}{hint}: {_first_line(exc)}")
 
     card = build_card(profile_result, sample)
-    chosen = engine or _configured().engine
     router = Router()
 
     asked = list(questions or [])
     try:
+        config = _configured()
+        chosen = engine or config.engine
+        isolation = _check_isolation(config)
         _warm_up(router, "coder" if asked else "planner", force=force)
     except InsightsmithError as exc:
         _fail(exc)
@@ -481,7 +489,7 @@ def forge(
     for index, question in enumerate(asked, 1):
         console.print(f"[dim]{index}/{len(asked)}[/] {escape(question)}")
         try:
-            answer = CoderAgent(router=router, engine=chosen).answer(
+            answer = CoderAgent(router=router, engine=chosen, isolation=isolation).answer(
                 card,
                 sample,
                 question,
@@ -554,6 +562,30 @@ def forge(
     )
     for line in written:
         console.print(f"  {line}")
+
+
+def _check_isolation(config: Config) -> Isolation:
+    """Refuse now if isolation is required and missing; say once if auto does without.
+
+    Now rather than at the first snippet: by then the model has loaded and
+    written code, minutes on a small machine, all for a refusal. macOS and
+    Windows say nothing under ``auto``, because nothing there could be installed
+    to change it, and SECURITY.md says so.
+    """
+    mode = config.sandbox.isolation
+    if mode is Isolation.OFF:
+        return mode
+    reason = unavailable_reason()
+    if reason is None:
+        return mode
+    if mode is Isolation.REQUIRED:
+        raise IsolationError(required_message(reason))
+    if sys.platform.startswith("linux"):
+        errors.print(
+            f"[yellow]generated code will run without OS isolation: {escape(reason)}.[/] "
+            '[dim]Install bubblewrap, or set isolation = "off" under \\[sandbox] to hide this.[/]'
+        )
+    return mode
 
 
 def _warm_up(router: Router, role: str, *, force: bool = False) -> None:
@@ -762,14 +794,20 @@ def chat(
         hint = f" (read as {spec.format.value})" if spec is not None else ""
         _fail(f"could not parse {path}{hint}: {_first_line(exc)}")
 
+    try:
+        config = _configured()
+        isolation = _check_isolation(config)
+    except InsightsmithError as exc:
+        _fail(exc)
     state = SessionState(
         source=path,
         card=build_card(profile_result, sample),
         profile=profile_result,
         frame=sample,
-        engine=engine or _configured().engine,
+        engine=engine or config.engine,
         critique=critique,
         show_code=show_code,
+        isolation=isolation,
     )
     try:
         _warm_up(Router(), "coder", force=force)

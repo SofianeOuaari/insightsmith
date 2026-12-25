@@ -93,8 +93,10 @@ ismith ask data/sales.csv "average order value by segment" --engine pandas
 ```
 
 The code is generated, checked by an AST gate, run in a sandboxed subprocess, and
-printed alongside the answer. If it crashes, the traceback is fed back and it
-tries again, up to three times.
+printed alongside the answer. On Linux with bubblewrap installed, that subprocess
+also gets no network and can't see any of your files beyond its own copy of the
+data. If it crashes, the traceback is fed back and it tries again, up to three
+times.
 
 <img src="https://raw.githubusercontent.com/SofianeOuaari/insightsmith/main/assets/chart-example.png" alt="A bar chart produced by ismith ask --chart" width="620">
 
@@ -205,6 +207,9 @@ local_only = true          # a remote model becomes a hard error
 [ollama]
 num_ctx = 8192             # less saves memory on a small machine
 timeout = 300              # seconds per reply; raise it if your machine is slow
+
+[sandbox]
+isolation = "auto"         # auto | required | off; bubblewrap, Linux only
 ```
 
 Top-level keys come before the first `[table]`, as TOML requires.
@@ -260,9 +265,11 @@ Worth stating plainly, in advance.
   bias, or a question that was the wrong question. A clean verdict means nothing
   on the list fired, not that the analysis is sound. Confidence is an index
   computed from the caveats, not a probability that the answer is right.
-- **The sandbox is defence in depth, not a security boundary.** See
-  [SECURITY.md](SECURITY.md). Resource limits are POSIX-only; on Windows the AST
-  gate and the timeout are all there is.
+- **Without bubblewrap, the sandbox is defence in depth, not a security
+  boundary.** On Linux with bubblewrap installed it is a real wall, shared kernel
+  aside. On macOS and Windows it is filters only. See [SECURITY.md](SECURITY.md).
+  Resource limits are POSIX-only; on Windows the AST gate and the timeout are all
+  there is.
 - **Large files are profiled on a sample.** Above a size threshold every affected
   statistic is marked `estimated`. Row counts stay exact, distributions are
   approximate, and an answer computed on such a file carries a caveat.

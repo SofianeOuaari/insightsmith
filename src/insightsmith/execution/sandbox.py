@@ -32,6 +32,7 @@ import polars as pl
 
 from insightsmith.engine import Engine
 from insightsmith.execution.gate import ALLOWED_IMPORTS, BANNED_CALLS, Verdict, check
+from insightsmith.execution.isolation import Isolation, bwrap_command, bwrap_for, returncode
 
 __all__ = ["DEFAULT_LIMITS", "Limits", "SandboxResult", "run"]
 
@@ -392,6 +393,8 @@ class SandboxResult:
     limits_enforced: bool = os.name == "posix"
     #: True when the address-space cap was applied. Linux only — see Limits.
     memory_capped: bool = _MEMORY_CAP_SUPPORTED
+    #: True when the child ran under OS isolation (bubblewrap, Linux only).
+    isolated: bool = False
 
     @property
     def summary(self) -> str:
@@ -413,6 +416,7 @@ def run(
     limits: Limits = DEFAULT_LIMITS,
     gate: Verdict | None = None,
     engine: Engine = Engine.POLARS,
+    isolation: Isolation = Isolation.AUTO,
 ) -> SandboxResult:
     """Screen ``source``, then run it against ``frame`` in a child process.
 
@@ -422,10 +426,19 @@ def run(
 
     ``engine`` decides which library ``df`` arrives as. Parquet is the handover
     either way, so the result comes back as a Polars frame whichever was used.
+
+    ``isolation`` decides whether the child also runs under bubblewrap. With
+    ``AUTO`` it does wherever that works, and ``SandboxResult.isolated`` says
+    whether it did.
+
+    Raises:
+        IsolationError: if ``isolation`` is ``REQUIRED`` and this machine cannot
+            isolate. Nothing has run by then.
     """
     verdict = gate if gate is not None else check(source)
     if not verdict.allowed:
         return SandboxResult(ok=False, refused=list(verdict.reasons))
+    bwrap = bwrap_for(isolation)
 
     # ignore_cleanup_errors: on Windows a killed child can still hold a handle to
     # input.parquet when the directory is torn down, and a PermissionError there
@@ -438,27 +451,35 @@ def run(
         (work / "runner.py").write_text(_RUNNERS[engine], encoding="utf-8")
         frame.write_parquet(work / "input.parquet")
 
-        completed, timed_out = _spawn(work, limits)
-        if timed_out:
-            return SandboxResult(ok=False, timed_out=True, stderr="killed after the time limit")
+        completed, timed_out = _spawn(work, limits, bwrap)
+        outcome = _outcome(work, completed, timed_out)
+    outcome.isolated = bwrap is not None
+    return outcome
 
-        error = work / "error.txt"
-        if completed.returncode != 0:
-            # A resource limit kills by signal, leaving no Python traceback. Say
-            # which limit was hit rather than implying the code raised.
-            killed = _killed_by(completed.returncode)
-            return SandboxResult(
-                ok=False,
-                stdout=completed.stdout,
-                stderr=completed.stderr,
-                traceback=(
-                    error.read_text(encoding="utf-8")
-                    if error.is_file()
-                    else (killed or completed.stderr or "the snippet exited non-zero")
-                ),
-                timed_out=completed.returncode == -_SIGXCPU,
-            )
-        return _collect(work, completed)
+
+def _outcome(
+    work: Path, completed: subprocess.CompletedProcess[str], timed_out: bool
+) -> SandboxResult:
+    if timed_out:
+        return SandboxResult(ok=False, timed_out=True, stderr="killed after the time limit")
+
+    error = work / "error.txt"
+    if completed.returncode != 0:
+        # A resource limit kills by signal, leaving no Python traceback. Say
+        # which limit was hit rather than implying the code raised.
+        killed = _killed_by(completed.returncode)
+        return SandboxResult(
+            ok=False,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+            traceback=(
+                error.read_text(encoding="utf-8")
+                if error.is_file()
+                else (killed or completed.stderr or "the snippet exited non-zero")
+            ),
+            timed_out=completed.returncode == -_SIGXCPU,
+        )
+    return _collect(work, completed)
 
 
 def _killed_by(returncode: int) -> str:
@@ -478,8 +499,12 @@ def _killed_by(returncode: int) -> str:
     return f"the snippet {explanation} ({name})"
 
 
-def _spawn(work: Path, limits: Limits) -> tuple[subprocess.CompletedProcess[str], bool]:
+def _spawn(
+    work: Path, limits: Limits, bwrap: str | None = None
+) -> tuple[subprocess.CompletedProcess[str], bool]:
     command = [sys.executable, "-I", str(work / "runner.py"), str(work)]
+    if bwrap is not None:
+        command = bwrap_command(bwrap, work, command)
     try:
         completed = subprocess.run(  # noqa: S603 - fixed argv, no shell, see module docstring
             command,
@@ -494,6 +519,15 @@ def _spawn(work: Path, limits: Limits) -> tuple[subprocess.CompletedProcess[str]
         )
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(command, 1, "", ""), True
+    except OSError as exc:
+        # bubblewrap passed its trial run, so this is it vanishing mid-session:
+        # a failed run the coder can report, not a crash.
+        if bwrap is None:
+            raise
+        failed = subprocess.CompletedProcess(command, 1, "", f"could not start bubblewrap: {exc}")
+        return failed, False
+    if bwrap is not None:
+        completed.returncode = returncode(completed.returncode)
     return completed, False
 
 

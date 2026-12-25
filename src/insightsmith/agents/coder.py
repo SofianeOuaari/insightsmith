@@ -22,6 +22,7 @@ from insightsmith.critique import Critique
 from insightsmith.engine import Engine, spec_for
 from insightsmith.errors import ProviderError
 from insightsmith.execution.gate import check
+from insightsmith.execution.isolation import Isolation
 from insightsmith.execution.sandbox import DEFAULT_LIMITS, Limits, SandboxResult, run
 from insightsmith.knowledge import DEFAULT_BUDGET, reference
 from insightsmith.profiling import Profile
@@ -251,6 +252,8 @@ class CoderAgent(Agent):
     recipes: bool = True
     #: Which dataframe API the snippets are written against.
     engine: Engine = Engine.POLARS
+    #: Whether the sandbox also runs the snippet under OS isolation.
+    isolation: Isolation = Isolation.AUTO
 
     def system_prompt(self) -> str:
         return system_prompt_for(self.engine)
@@ -342,7 +345,14 @@ class CoderAgent(Agent):
                 prompt = self._retry(question, code, "; ".join(verdict.reasons), card)
                 continue
 
-            outcome = run(code, frame, limits=self.limits, gate=verdict, engine=self.engine)
+            outcome = run(
+                code,
+                frame,
+                limits=self.limits,
+                gate=verdict,
+                engine=self.engine,
+                isolation=self.isolation,
+            )
             if outcome.ok and outcome.kind != "none":
                 critique = None
                 if critic is not None and profile is not None:

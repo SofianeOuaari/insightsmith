@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -1117,3 +1119,135 @@ def test_doctor_shows_what_the_configured_models_need(
     assert "24.0 GB" in result.stdout
     coder = next(r for r in payload["configured"] if r["role"] == "coder")
     assert coder["model"] == "qwen3:32b" and coder["fits_free_memory"] is False
+
+
+# --------------------------------------------------------------------------- #
+# OS isolation of generated code
+# --------------------------------------------------------------------------- #
+
+
+def _no_isolation_here(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "insightsmith.execution.isolation._probe",
+        lambda: (None, "bubblewrap (bwrap) is not installed"),
+    )
+
+
+def _with_sandbox(config: Path, mode: str) -> None:
+    config.write_text(
+        config.read_text(encoding="utf-8") + f'\n[sandbox]\nisolation = "{mode}"\n',
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("command", ["ask", "chat", "forge"])
+def test_required_isolation_refuses_before_any_model_is_asked(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    # FIXES X1
+    _no_isolation_here(monkeypatch)
+    _laptop(monkeypatch)
+    paths: list[str] = []
+    client, data = _sized_ollama(monkeypatch, tmp_path, "qwen3:8b", _show_body("qwen3_8b"), paths)
+    _with_sandbox(tmp_path / "config.toml", "required")
+    monkeypatch.setattr("insightsmith.cli.repl.run", lambda *a, **k: paths.append("repl"))
+    argv = {
+        "ask": ["ask", str(data), "total?"],
+        "chat": ["chat", str(data)],
+        "forge": ["forge", str(data), "total?", "--out", str(tmp_path / "out")],
+    }[command]
+
+    result = runner.invoke(app, argv)
+    client.close()
+
+    said = " ".join(result.stderr.split())  # rich wraps at the terminal width
+    assert result.exit_code == 1
+    assert 'isolation is "required"' in said
+    assert "bubblewrap (bwrap) is not installed" in said
+    assert paths == [], "nothing was sent to the model and no session started"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the notice is Linux-only")
+def test_auto_says_once_on_linux_that_code_runs_without_isolation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # FIXES X1
+    _no_isolation_here(monkeypatch)
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.stderr.split())  # rich wraps at the terminal width
+    assert json.loads(result.stdout)["value"] == 295.0, "stdout is still only the JSON"
+    assert said.count("without OS isolation") == 1
+    assert "bubblewrap (bwrap) is not installed" in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sys.platform is faked as macOS")
+def test_auto_says_nothing_where_isolation_cannot_be_installed(tmp_path: Path, monkeypatch) -> None:
+    # FIXES X1
+    monkeypatch.setattr(
+        "insightsmith.execution.isolation._probe",
+        lambda: (None, "OS isolation is available only on Linux"),
+    )
+    monkeypatch.setattr(sys, "platform", "darwin")
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "isolation" not in result.stderr
+
+
+@pytest.mark.parametrize("command", ["ask", "forge"])
+@pytest.mark.parametrize("mode", ["off", "required"])
+def test_the_configured_isolation_reaches_the_sandbox(
+    tmp_path: Path, monkeypatch, command: str, mode: str
+) -> None:
+    # FIXES X1
+    from insightsmith.execution import Isolation, sandbox
+
+    monkeypatch.setattr(
+        "insightsmith.execution.isolation._probe", lambda: ("/nonexistent/bwrap", None)
+    )
+    seen: list[Isolation] = []
+
+    def spy(code: str, frame, **kwargs):
+        seen.append(kwargs["isolation"])
+        return sandbox.run(code, frame, **{**kwargs, "isolation": Isolation.OFF})
+
+    monkeypatch.setattr("insightsmith.agents.coder.run", spy)
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+    _with_sandbox(tmp_path / "config.toml", mode)
+    argv = {
+        "ask": ["ask", str(data), "total?", "--json"],
+        "forge": ["forge", str(data), "total?", "--out", str(tmp_path / "out")],
+    }[command]
+
+    runner.invoke(app, argv)
+    client.close()
+
+    assert seen and set(seen) == {Isolation(mode)}
+
+
+def test_chat_keeps_the_configured_isolation_for_the_session(tmp_path: Path, monkeypatch) -> None:
+    # FIXES X1
+    from insightsmith.execution import Isolation
+
+    data = _ask_fixture(tmp_path, monkeypatch)
+    _with_sandbox(tmp_path / "config.toml", "off")
+    client = _stub_coder(monkeypatch, "result = 1")
+    states: list[object] = []
+    monkeypatch.setattr("insightsmith.cli.repl.run", lambda state, **kwargs: states.append(state))
+
+    result = runner.invoke(app, ["chat", str(data)])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert [state.isolation for state in states] == [Isolation.OFF]

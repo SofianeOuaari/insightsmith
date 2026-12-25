@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from insightsmith.engine import Engine
 from insightsmith.errors import ConfigError
+from insightsmith.execution.isolation import Isolation
 
 if sys.version_info >= (3, 11):  # pragma: no cover - trivial version shim
     import tomllib
@@ -30,6 +31,7 @@ __all__ = [
     "Budget",
     "Config",
     "OllamaSettings",
+    "SandboxSettings",
     "config_path",
     "ensure_config",
     "load_config",
@@ -44,9 +46,10 @@ ROLES: Final = ("planner", "coder", "critic", "cheap", "vision", "reasoner", "em
 _ROLE_ALIASES: Final = {"ideation": "planner", "narrator": "cheap"}
 #: Keys the loader reads. Anything else is a typo or a key in the wrong table.
 _TOP_LEVEL_KEYS: Final = frozenset(
-    {"engine", "local_only", "roles", "budget", "base_urls", "ollama"}
+    {"engine", "local_only", "roles", "budget", "base_urls", "ollama", "sandbox"}
 )
 _BUDGET_KEYS: Final = frozenset({"max_usd_per_session", "local_only", "engine"})
+_SANDBOX_KEYS: Final = frozenset({"isolation"})
 
 #: The ``num_ctx`` every Ollama request asks for unless it needs more. Ollama
 #: reloads the model whenever ``num_ctx`` changes, and sizing each request to its
@@ -79,6 +82,12 @@ class OllamaSettings:
 
 
 @dataclass(slots=True)
+class SandboxSettings:
+    #: OS isolation for generated code: bubblewrap on Linux, where it works.
+    isolation: Isolation = Isolation.AUTO
+
+
+@dataclass(slots=True)
 class Config:
     roles: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_ROLES))
     budget: Budget = field(default_factory=Budget)
@@ -87,6 +96,7 @@ class Config:
     #: Extra or overriding base URLs for OpenAI-compatible backends.
     base_urls: dict[str, str] = field(default_factory=dict)
     ollama: OllamaSettings = field(default_factory=OllamaSettings)
+    sandbox: SandboxSettings = field(default_factory=SandboxSettings)
     path: Path | None = None
 
     def model_for(self, role: str) -> str | None:
@@ -131,6 +141,13 @@ local_only = false
 # Seconds to wait for a reply. Raise it on a slow or busy machine. Loading the
 # model before the first question gets three times as long.
 # timeout = 300
+
+[sandbox]
+# On Linux, generated code runs inside bubblewrap when it is installed: no
+# network, and none of your files except its own scratch folder. "auto" uses it
+# when it works and says so when it does not, "required" refuses to run code
+# without it, and "off" never uses it. macOS and Windows have no such layer.
+# isolation = "auto"
 """
 
 
@@ -254,12 +271,26 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError(f"{target}: ollama.timeout must be a positive number of seconds")
 
+    raw_sandbox = payload.get("sandbox") or {}
+    for key in raw_sandbox:
+        if key not in _SANDBOX_KEYS:
+            _warn(f"{target}: unknown key sandbox.{key} is ignored (an error from 1.0.0)")
+    raw_isolation = raw_sandbox.get("isolation", Isolation.AUTO.value)
+    try:
+        isolation = Isolation(str(raw_isolation))
+    except ValueError as exc:
+        known = ", ".join(member.value for member in Isolation)
+        raise ConfigError(
+            f"{target}: sandbox.isolation must be one of {known}, got {raw_isolation!r}"
+        ) from exc
+
     config = Config(
         roles=roles,
         budget=budget,
         engine=engine,
         base_urls=dict(payload.get("base_urls") or {}),
         ollama=OllamaSettings(num_ctx=num_ctx, timeout=float(timeout)),
+        sandbox=SandboxSettings(isolation=isolation),
         path=target if target.is_file() else None,
     )
     _enforce_local_only(config, env)

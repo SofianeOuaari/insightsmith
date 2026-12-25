@@ -1,8 +1,12 @@
 """insightsmith — an agentic data consultant that runs on your own hardware.
 
-0.1.0 ships the no-LLM foundation: detect a source's real format, load it as a
-Polars ``LazyFrame``, and profile it. ``Consultant`` and the agent graph arrive
-with the later milestones.
+The ``ismith`` command line is the product. As a library, this package offers
+the deterministic front of it: detect a source's real format, load it as a
+Polars ``LazyFrame``, and profile it.
+
+The names in ``__all__`` are the public API and follow semantic versioning from
+1.0.0. Everything else, every submodule included, is internal and may change in
+any release.
 """
 
 from importlib.metadata import PackageNotFoundError, version

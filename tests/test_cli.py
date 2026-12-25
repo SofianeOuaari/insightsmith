@@ -1251,3 +1251,64 @@ def test_chat_keeps_the_configured_isolation_for_the_session(tmp_path: Path, mon
 
     assert result.exit_code == 0, result.output
     assert [state.isolation for state in states] == [Isolation.OFF]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["ask", "{data}", "total?", "--json"],
+        ["chat", "{data}"],
+        ["forge", "{data}", "total?", "--out", "{out}"],
+        ["look", "{data}", "--ideas"],
+        ["models"],
+    ],
+    ids=["ask", "chat", "forge", "look", "models"],
+)
+def test_a_config_mistake_is_one_line_not_a_traceback(
+    tmp_path: Path, monkeypatch, argv: list[str]
+) -> None:
+    # FIXES X4: unknown keys are errors from 1.0.0, so every command must say so cleanly.
+    config = tmp_path / "config.toml"
+    config.write_text('colour = "blue"\n', encoding="utf-8")
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+    data = tmp_path / "sales.csv"
+    data.write_text("region,revenue\nnorth,120\nsouth,80\n", encoding="utf-8")
+    filled = [a.format(data=data, out=tmp_path / "out") for a in argv]
+
+    result = runner.invoke(app, filled)
+
+    said = " ".join(result.stderr.split())
+    assert result.exit_code == 1
+    assert "unknown key 'colour'" in said
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Traceback" not in result.output
+
+
+# --------------------------------------------------------------------------- #
+# the --json schema
+# --------------------------------------------------------------------------- #
+
+
+def test_every_json_output_leads_with_its_schema_version(
+    tmp_path: Path, monkeypatch, samples: dict[str, Path], stub_ollama
+) -> None:
+    # FIXES X4: a script reading --json can tell which shape it is getting.
+    _laptop(monkeypatch)
+    monkeypatch.setattr("insightsmith.cli.detect_installed_models", lambda: [])
+    look = runner.invoke(app, ["look", str(samples["csv"]), "--json"])
+    doctor = runner.invoke(app, ["doctor", "--json"])
+    stub_ollama({"capabilities": ["completion"], "model_info": {"q.context_length": 8192}})
+    config = tmp_path / "config.toml"
+    config.write_text('[roles]\ncoder = "ollama/test"\n', encoding="utf-8")
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+    models = runner.invoke(app, ["models", "--json"])
+    client = _stub_coder(monkeypatch, "result = float(df['revenue'].sum())")
+    data = _ask_fixture(tmp_path, monkeypatch)
+    ask = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    for name, result in {"look": look, "doctor": doctor, "models": models, "ask": ask}.items():
+        assert result.exit_code == 0, (name, result.output)
+        payload = json.loads(result.stdout)
+        assert next(iter(payload)) == "schema_version", name
+        assert payload["schema_version"] == 1, name

@@ -65,6 +65,10 @@ app = typer.Typer(
 console = Console()
 errors = Console(stderr=True)
 
+#: The shape of every ``--json`` output, documented in the README. Raised only
+#: when a field is removed, renamed or changes meaning; adding one keeps it.
+JSON_SCHEMA_VERSION: Final = 1
+
 
 @app.callback(invoke_without_command=True)
 def main(
@@ -125,7 +129,7 @@ def look(
             _fail(exc)
 
     if as_json:
-        payload: dict[str, Any] = _as_dict(result)
+        payload: dict[str, Any] = {"schema_version": JSON_SCHEMA_VERSION, **_as_dict(result)}
         if card is not None:
             payload["card"] = card.to_dict()
             payload["card_hash"] = card.hash
@@ -276,6 +280,7 @@ def ask(
         console.print_json(
             json.dumps(
                 {
+                    "schema_version": JSON_SCHEMA_VERSION,
                     "question": answer.question,
                     "artifacts": saved,
                     "code": answer.code,
@@ -459,11 +464,11 @@ def forge(
         _fail(f"could not parse {path}{hint}: {_first_line(exc)}")
 
     card = build_card(profile_result, sample)
-    router = Router()
 
     asked = list(questions or [])
     try:
         config = _configured()
+        router = Router(config=config)
         chosen = engine or config.engine
         isolation = _check_isolation(config)
         _warm_up(router, "coder" if asked else "planner", force=force)
@@ -956,6 +961,7 @@ def doctor(
 
     if as_json:
         payload = {
+            "schema_version": JSON_SCHEMA_VERSION,
             "system": _as_dict(system),
             "accelerators": _as_dict(accelerators),
             "context": context,
@@ -1016,6 +1022,7 @@ def models(
         console.print_json(
             json.dumps(
                 {
+                    "schema_version": JSON_SCHEMA_VERSION,
                     "config_path": str(config.path) if config.path else None,
                     "local_only": config.budget.local_only,
                     "roles": rows,

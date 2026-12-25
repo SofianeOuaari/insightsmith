@@ -104,6 +104,48 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
+  # The bounds on polars and pandas in pyproject.toml are claims, so both ends
+  # are tested. The matrix above gets the newest versions uv will lock, but the
+  # lock resolves every extra together and FireDucks caps pandas below 2.4, so
+  # pandas 3 only arrives here, installed by hand.
+  deps:
+    name: py${{ matrix.python }} · ${{ matrix.deps }} polars and pandas
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.10"
+            deps: lowest
+            # pandas 2.0 predates numpy 2 and cannot import with it.
+            pins: polars==1.10.0 pandas==2.0.3 "numpy<2"
+          - python: "3.13"
+            deps: latest
+            pins: --upgrade "polars<3" "pandas<4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python }}
+
+      - run: uv sync --extra excel --extra pandas --extra viz --extra stats
+
+      - name: install the ${{ matrix.deps }} polars and pandas
+        run: uv pip install ${{ matrix.pins }}
+
+      # --no-sync from here on: a plain `uv run` syncs back to the lock and
+      # would quietly undo the versions just installed.
+      - name: show the versions under test
+        run: >-
+          uv run --no-sync python -c "import numpy, pandas, polars;
+          print('polars', polars.__version__, 'pandas', pandas.__version__,
+          'numpy', numpy.__version__)"
+
+      - name: pytest
+        run: uv run --no-sync pytest
+
   build:
     name: build & metadata
     runs-on: ubuntu-latest

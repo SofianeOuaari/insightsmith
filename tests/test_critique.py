@@ -241,6 +241,38 @@ def test_code_that_handles_its_nulls_is_not_lectured(tmp_path: Path) -> None:
     assert "unacknowledged-nulls" not in _codes(caveats)
 
 
+def _gappy(tmp_path: Path):
+    """satisfaction is missing in 23 rows of 100; revenue is complete."""
+    rows = "\n".join(f"r{i % 3},{i * 2},{'' if i % 100 >= 77 else i % 10}" for i in range(100))
+    return _profile(tmp_path, f"region,revenue,satisfaction\n{rows}\n")
+
+
+def test_nulls_filled_with_a_constant_are_flagged(tmp_path: Path) -> None:
+    # FIXES Q2
+    profile, _ = _gappy(tmp_path)
+    code = 'result = df["satisfaction"].fill_null(0).mean()'
+
+    found = next(
+        c for c in review(question="q", code=code, profile=profile) if c.code == "imputed-nulls"
+    )
+    assert found.severity is Severity.SERIOUS
+    assert "satisfaction" in found.message
+
+
+def test_filling_with_a_strategy_is_not_a_constant(tmp_path: Path) -> None:
+    # FIXES Q2
+    profile, _ = _gappy(tmp_path)
+    code = 'result = df["satisfaction"].fill_null(strategy="mean").mean()'
+    assert "imputed-nulls" not in _codes(review(question="q", code=code, profile=profile))
+
+
+def test_filling_a_column_with_no_nulls_is_harmless(tmp_path: Path) -> None:
+    # FIXES Q2
+    profile, _ = _gappy(tmp_path)
+    code = 'result = df["revenue"].fill_null(0).mean()'
+    assert "imputed-nulls" not in _codes(review(question="q", code=code, profile=profile))
+
+
 def test_forty_p_values_in_one_table_is_a_multiple_comparison_problem(sales) -> None:
     """§8: "is a significant p-value the product of 40 untracked comparisons"."""
     profile, _ = sales

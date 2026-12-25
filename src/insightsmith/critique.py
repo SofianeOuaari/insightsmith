@@ -63,6 +63,10 @@ _BREAKDOWN = re.compile(
 )
 #: How many words after the grouping word may name a column ("market size").
 _BREAKDOWN_WORDS: Final = 3
+#: A null fill with a literal: ``fill_null(0)``, ``fillna("")``, ``fill_null(value=None)``.
+_CONSTANT_FILL = re.compile(
+    r"\b(?:fill_null|fillna)\(\s*(?:value\s*=\s*)?(?:-?\d|['\"]|True|False|None)"
+)
 
 
 class Severity(str, Enum):
@@ -142,6 +146,7 @@ def review(
         _spearman_gap(code, source),
         _mean_on_skewed(code, profile),
         _unacknowledged_nulls(code, profile),
+        _imputed_nulls(code, profile),
         _multiple_comparisons(frame),
         _non_finite(frame, value),
         _short_trend(question, frame),
@@ -342,6 +347,34 @@ def _unacknowledged_nulls(code: str, profile: Profile) -> Caveat | None:
             f"{_join(missing)} {_verb(missing, 'has', 'have')} missing values the code "
             "never addresses. Polars aggregates skip nulls, so those rows left the "
             "denominator without saying so."
+        ),
+    )
+
+
+def _imputed_nulls(code: str, profile: Profile) -> Caveat | None:
+    """A constant in place of the missing values is not handling them.
+
+    Any mention of ``fill_null`` silences ``unacknowledged-nulls``, and
+    ``fill_null(0)`` before a t-test was rated sound while the zeros dragged the
+    mean down. This runs whatever else the code says about nulls.
+    """
+    if not _CONSTANT_FILL.search(code):
+        return None
+    filled = [
+        f"{column.name} ({column.null_rate:.0%})"
+        for column in profile.columns
+        if _named_in(column.name, code) and column.null_rate >= NULL_RATE
+    ]
+    if not filled:
+        return None
+    return Caveat(
+        code="imputed-nulls",
+        severity=Severity.SERIOUS,
+        message=(
+            f"the code fills the missing values of {_join(filled)} with a constant. That "
+            "shifts means and test statistics toward the constant. Drop the nulls in "
+            f"{_verb(filled, 'that column', 'those columns')} instead, or impute on purpose "
+            "and say how."
         ),
     )
 

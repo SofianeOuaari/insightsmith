@@ -10,7 +10,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from collections.abc import Mapping
-from typing import Final
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 from insightsmith.errors import ProviderError
@@ -120,8 +120,11 @@ def build_provider(
     base_urls: dict[str, str] | None = None,
     environ: dict[str, str] | None = None,
     num_ctx: int | None = None,
+    timeout: float | None = None,
 ) -> Provider:
-    """Construct a provider by name. ``num_ctx`` is Ollama's ``[ollama] num_ctx``.
+    """Construct a provider by name.
+
+    ``num_ctx`` and ``timeout`` are Ollama's ``[ollama] num_ctx`` and ``timeout``.
 
     Raises:
         ProviderError: for an unknown provider, or a remote one with no API key.
@@ -131,9 +134,12 @@ def build_provider(
 
     if name == "ollama":
         host = resolve_base_url(name, base_urls=overrides, environ=env)
-        if num_ctx is None:
-            return OllamaProvider(host=host)
-        return OllamaProvider(host=host, num_ctx=num_ctx)
+        settings: dict[str, Any] = {}
+        if num_ctx is not None:
+            settings["num_ctx"] = num_ctx
+        if timeout is not None:
+            settings["timeout"] = timeout
+        return OllamaProvider(host=host, **settings)
 
     known = BACKENDS.get(name)
     if known is None and name not in overrides:

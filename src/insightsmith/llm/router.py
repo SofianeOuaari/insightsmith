@@ -67,7 +67,10 @@ class Router:
     def provider_for(self, name: str) -> Provider:
         if name not in self._providers:
             self._providers[name] = build_provider(
-                name, base_urls=self.config.base_urls, num_ctx=self.config.ollama.num_ctx
+                name,
+                base_urls=self.config.base_urls,
+                num_ctx=self.config.ollama.num_ctx,
+                timeout=self.config.ollama.timeout,
             )
         return self._providers[name]
 

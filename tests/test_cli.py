@@ -726,6 +726,8 @@ def test_ask_tells_the_narrator_an_attempt_was_refused(tmp_path: Path, monkeypat
                 200,
                 json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
             )
+        if request.url.path != "/api/chat":
+            return httpx.Response(200, json={"models": [], "response": "", "done": True})
         body = replies.pop(0) if len(replies) > 1 else replies[0]
         return httpx.Response(
             200, json={"model": "m", "message": {"role": "assistant", "content": body}}
@@ -776,6 +778,80 @@ def test_forge_puts_findings_on_tiny_groups_after_the_rest() -> None:
 
     assert [f.question for f in ranked] == ["by region", "by month", "by store", "by city"]
     assert [f.question for f in _ranked_findings([tiny, plain])] == ["by region", "by store"]
+
+
+def test_ask_loads_the_model_before_the_first_question(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q11
+    import httpx
+
+    from insightsmith.llm.ollama import OllamaProvider
+
+    paths: list[str] = []
+    body = json.dumps({"code": "result = float(df['revenue'].sum())"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(
+                200,
+                json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
+            )
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"response": "", "done": True})
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    data = _ask_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "/api/generate" in paths
+    assert paths.index("/api/generate") < paths.index("/api/chat")
+    assert "loading" in result.stderr
+    assert json.loads(result.stdout)["value"] == 295.0
+
+
+def test_ask_skips_the_warm_up_when_the_model_is_loaded(tmp_path: Path, monkeypatch) -> None:
+    # FIXES Q11
+    import httpx
+
+    from insightsmith.llm.ollama import OllamaProvider
+
+    paths: list[str] = []
+    body = json.dumps({"code": "result = float(df['revenue'].sum())"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(
+                200,
+                json={"capabilities": ["completion"], "model_info": {"q.context_length": 8192}},
+            )
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": "test"}]})
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    data = _ask_fixture(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "/api/generate" not in paths
+    assert "loading" not in result.stderr
 
 
 def test_a_count_of_eight_still_implies_ideas(tmp_path: Path, monkeypatch) -> None:

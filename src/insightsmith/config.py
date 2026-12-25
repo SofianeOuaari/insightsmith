@@ -26,6 +26,7 @@ else:  # pragma: no cover - trivial version shim
 __all__ = [
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_NUM_CTX",
+    "DEFAULT_OLLAMA_TIMEOUT",
     "Budget",
     "Config",
     "OllamaSettings",
@@ -51,6 +52,10 @@ _BUDGET_KEYS: Final = frozenset({"max_usd_per_session", "local_only", "engine"})
 #: reloads the model whenever ``num_ctx`` changes, and sizing each request to its
 #: prompt spent 26-74 % of all model time on reloads.
 DEFAULT_NUM_CTX: Final = 8192
+#: Seconds an Ollama request may take. Generous: a cold 8B model partially
+#: offloaded to CPU is slow to first token, and a premature timeout looks like a
+#: hang to the caller.
+DEFAULT_OLLAMA_TIMEOUT: Final = 300.0
 
 _DEFAULT_ROLES: Final[dict[str, str]] = {
     "planner": "ollama/qwen3:8b",
@@ -70,6 +75,7 @@ class Budget:
 @dataclass(slots=True)
 class OllamaSettings:
     num_ctx: int = DEFAULT_NUM_CTX
+    timeout: float = DEFAULT_OLLAMA_TIMEOUT
 
 
 @dataclass(slots=True)
@@ -121,6 +127,10 @@ local_only = false
 # lower value saves memory on small machines: at 8192 tokens qwen3:8b's KV cache
 # is about 1.2 GB.
 # num_ctx = 8192
+
+# Seconds to wait for a reply. Raise it on a slow or busy machine. Loading the
+# model before the first question gets three times as long.
+# timeout = 300
 """
 
 
@@ -236,16 +246,20 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         known = ", ".join(sorted(member.value for member in Engine))
         raise ConfigError(f"engine must be one of {known}, got {raw_engine!r}") from exc
 
-    num_ctx = (payload.get("ollama") or {}).get("num_ctx", DEFAULT_NUM_CTX)
+    raw_ollama = payload.get("ollama") or {}
+    num_ctx = raw_ollama.get("num_ctx", DEFAULT_NUM_CTX)
     if isinstance(num_ctx, bool) or not isinstance(num_ctx, int) or num_ctx <= 0:
         raise ConfigError(f"{target}: ollama.num_ctx must be a positive whole number")
+    timeout = raw_ollama.get("timeout", DEFAULT_OLLAMA_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ConfigError(f"{target}: ollama.timeout must be a positive number of seconds")
 
     config = Config(
         roles=roles,
         budget=budget,
         engine=engine,
         base_urls=dict(payload.get("base_urls") or {}),
-        ollama=OllamaSettings(num_ctx=num_ctx),
+        ollama=OllamaSettings(num_ctx=num_ctx, timeout=float(timeout)),
         path=target if target.is_file() else None,
     )
     _enforce_local_only(config, env)

@@ -37,6 +37,8 @@ from insightsmith.hardware.recommend import (
     recommend,
 )
 from insightsmith.io.sniff import CONFIDENCE_THRESHOLD, Compression, SourceSpec, sniff
+from insightsmith.llm.ollama import OllamaProvider
+from insightsmith.llm.registry import split_model
 from insightsmith.llm.router import Router
 from insightsmith.profiling import ColumnProfile, Profile, profile_with_sample
 from insightsmith.profiling.card import build_card
@@ -224,6 +226,7 @@ def ask(
     card = build_card(result, sample)
     try:
         chosen = engine or _configured(status).engine
+        _warm_up(Router(), "coder")
         answer = CoderAgent(router=Router(), guide=guide, engine=chosen, recipes=recipes).answer(
             card,
             sample,
@@ -430,6 +433,10 @@ def forge(
     router = Router()
 
     asked = list(questions or [])
+    try:
+        _warm_up(router, "coder" if asked else "planner")
+    except InsightsmithError as exc:
+        _fail(exc)
     # Two lists, because they mean different things: a failure was attempted,
     # and an idea beyond -n never was.
     failed: list[str] = []
@@ -523,6 +530,37 @@ def forge(
         console.print(f"  {line}")
 
 
+def _warm_up(router: Router, role: str) -> None:
+    """Load the first model before the first question, saying so on stderr.
+
+    A cold model otherwise loads inside the first request's timeout, and on a
+    busy machine the load alone used it up. A model Ollama already holds is left
+    alone, so a second question in a row costs one ``/api/ps``.
+    """
+    reference = router.config.model_for(role)
+    if reference is None:
+        return
+    name, model = split_model(reference)
+    if name != "ollama":
+        return
+    provider = router.provider_for(name)
+    if not isinstance(provider, OllamaProvider):
+        return
+    try:
+        loaded = {_tagged(resident) for resident in provider.resident()}
+    except InsightsmithError:
+        loaded = set()  # the warm-up below says what is wrong, if anything is
+    if _tagged(model) in loaded:
+        return
+    errors.print(f"[dim]loading {escape(model)} …[/]")
+    provider.warm_up(model)
+
+
+def _tagged(model: str) -> str:
+    """Ollama lists ``qwen3`` as ``qwen3:latest``."""
+    return model if ":" in model else f"{model}:latest"
+
+
 #: Caveats that say a finding rests on groups too small to compare.
 _SMALL_GROUPS: Final = frozenset({"tiny-groups", "singleton-groups"})
 
@@ -614,6 +652,10 @@ def chat(
         critique=critique,
         show_code=show_code,
     )
+    try:
+        _warm_up(Router(), "coder")
+    except InsightsmithError as exc:
+        _fail(exc)
     repl.run(state, console=console)
 
 

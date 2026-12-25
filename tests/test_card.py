@@ -280,6 +280,29 @@ def test_a_mostly_numeric_column_with_prose_in_it_is_not_flagged(tmp_path: Path)
     assert "numeric_text" not in entries["height"]
 
 
+def test_sensitive_numbers_and_dates_keep_only_their_shape(tmp_path: Path) -> None:
+    # FIXES Q6
+    """A phone stored as a number, or a birth date, is no less personal."""
+    path = tmp_path / "people.csv"
+    rows = "\n".join(
+        f"{4915112345600 + i},19{60 + i % 30}-0{1 + i % 9}-1{i % 10},r{i % 3},{i * 1.5}"
+        for i in range(60)
+    )
+    path.write_text(f"phone,dob,region,spend\n{rows}\n", encoding="utf-8")
+
+    card = _card(path)
+    entries = {column["name"]: column for column in card.columns}
+
+    for name in ("phone", "dob"):
+        entry = entries[name]
+        assert not {"stats", "range", "outliers", "top"} & set(entry), entry
+        assert {"dtype", "unique"} <= set(entry), entry
+    body = card.to_json()
+    assert "49151123456" not in body
+    assert "1960-01-10" not in body and "1989-" not in body
+    assert "stats" in entries["spend"], "a harmless column keeps its statistics"
+
+
 def test_top_values_that_look_like_contact_data_are_redacted(tmp_path: Path) -> None:
     """# FIXES P3: a harmless column name is no proof its values are harmless."""
     path = tmp_path / "contacts.csv"

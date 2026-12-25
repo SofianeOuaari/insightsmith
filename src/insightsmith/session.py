@@ -23,6 +23,7 @@ import polars as pl
 from insightsmith.engine import Engine
 from insightsmith.profiling import Profile
 from insightsmith.profiling.card import DatasetCard
+from insightsmith.profiling.pii import mask_value
 
 __all__ = ["MAX_TRANSCRIPT_BYTES", "MAX_TURNS", "SessionState", "Turn"]
 
@@ -44,8 +45,8 @@ class Turn:
     #: Column names of the result, which is what a follow-up actually refers to.
     columns: list[str] = field(default_factory=list)
     rows: int = 0
-    #: A scalar result. Already an aggregate, so carrying it leaks nothing a
-    #: mean or a count would not.
+    #: A scalar result. Usually an aggregate, but "which customer spent the
+    #: most?" returns an email, so text is masked before it is carried.
     value: Any = None
     verdict: str = ""
     confidence: float | None = None
@@ -59,6 +60,8 @@ class Turn:
             more = "" if len(self.columns) <= 8 else f", +{len(self.columns) - 8} more"
             return f"a table of {self.rows} row(s): [{named}{more}]"
         if self.kind == "value":
+            if isinstance(self.value, str):
+                return f"the single value {mask_value(self.value)[0]!r}"
             return f"the single value {self.value!r}"
         return "no result"
 

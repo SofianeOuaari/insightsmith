@@ -26,6 +26,7 @@ from insightsmith.execution.sandbox import DEFAULT_LIMITS, Limits, SandboxResult
 from insightsmith.knowledge import DEFAULT_BUDGET, reference
 from insightsmith.profiling import Profile
 from insightsmith.profiling.card import DatasetCard
+from insightsmith.profiling.pii import mask_text
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle: the critic imports Answer
     from insightsmith.agents.critic import CriticAgent
@@ -412,7 +413,11 @@ class CoderAgent(Agent):
 
         A traceback names the thing the model got wrong — ``no attribute
         'groupby'`` — which is a far sharper query than the question was.
+
+        It can also name the data: a failed cast lists the values it could not
+        convert. Those are masked before anything here becomes a prompt.
         """
+        error = mask_text(error)[0]
         return self.reference_for(question, failure=_exception_lines(error)) + _retry_prompt(
             question, code, error, _correction(error, card, self.engine), engine=self.engine
         )

@@ -419,6 +419,30 @@ def test_the_critic_is_given_the_source_frame(tmp_path: Path, data) -> None:
     assert seen["source"] is frame
 
 
+def test_a_retry_prompt_does_not_carry_values_from_the_traceback(tmp_path: Path) -> None:
+    # FIXES Q6
+    """A failed cast lists the values it could not convert, emails included."""
+    path = tmp_path / "contacts.csv"
+    emails = ["ada@example.com", "alan@example.com", "grace@example.com"]
+    rows = "\n".join(f"{emails[i % 3]},{i}" for i in range(30))
+    path.write_text(f"contact,spend\n{rows}\n", encoding="utf-8")
+    result, sample = profile_with_sample(sniff(path))
+    card = build_card(result, sample)
+    agent, prompts = _agent(
+        tmp_path,
+        _code("result = df.select(pl.col('contact').cast(pl.Float64)).sum()"),
+        _code("result = float(df['spend'].sum())"),
+    )
+
+    agent.answer(card, sample, "total contact?")
+
+    assert len(prompts) == 2
+    assert "failed" in prompts[1]
+    assert "contact" in prompts[1], "column names survive the masking"
+    for email in emails:
+        assert email not in prompts[1]
+
+
 def test_the_last_attempt_returns_the_answer_marked_unsound(tmp_path: Path, data) -> None:
     """A number with a loud warning beats an exception and no number at all."""
     card, frame = data

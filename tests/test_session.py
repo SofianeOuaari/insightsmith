@@ -113,3 +113,18 @@ def test_undo_and_clear(state: SessionState) -> None:
     assert state.forget() == 1
     assert state.turns == []
     assert state.undo() is None, "undo on an empty session is not an error"
+
+
+def test_a_scalar_answer_is_masked_in_the_history() -> None:
+    # FIXES Q6
+    """ "Which customer spent the most?" returns an email, not an aggregate."""
+    turn = Turn(question="who spent most?", code="x", kind="value", value="jane.doe@example.com")
+
+    assert "jane.doe@example.com" not in turn.outcome
+    assert "jane.doe@example.com" not in turn.render()
+    assert "<email>" in turn.outcome
+
+
+def test_a_numeric_scalar_is_carried_as_it_is() -> None:
+    # FIXES Q6
+    assert "3.5" in Turn(question="q", code="x", kind="value", value=3.5).outcome

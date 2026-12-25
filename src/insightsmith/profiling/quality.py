@@ -8,6 +8,7 @@ from typing import Final
 
 import polars as pl
 
+from insightsmith.profiling.pii import mask_value
 from insightsmith.profiling.schema import ColumnSchema, SemanticType
 
 __all__ = [
@@ -132,7 +133,11 @@ def _shape_issues(schema: ColumnSchema, series: pl.Series, height: int) -> list[
     n_unique = values.n_unique()
 
     if n_unique == 1:
-        return [Issue("constant", f"single value {values[0]!r} throughout", column=schema.name)]
+        # The note goes on the card, so the value is masked like any other.
+        value = values[0]
+        shown, _ = mask_value(value, column=schema.name)
+        quoted = repr(value) if shown == str(value) else shown
+        return [Issue("constant", f"single value {quoted} throughout", column=schema.name)]
 
     counts = values.value_counts(sort=True)
     share = int(counts[counts.columns[1]][0]) / values.len()

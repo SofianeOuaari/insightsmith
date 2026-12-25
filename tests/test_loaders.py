@@ -168,3 +168,57 @@ def test_an_ordinary_array_of_records_is_untouched(tmp_path: Path) -> None:
 
     assert frame.columns == ["a", "b"]
     assert frame.height == 2
+
+
+def test_three_decimal_prices_load_as_numbers(tmp_path: Path) -> None:
+    # FIXES Q10
+    path = tmp_path / "prices.csv"
+    path.write_bytes(b"id,price\n1,0.125\n2,1.250\n3,2.375\n4,10.500\n")
+
+    frame = load(sniff(path)).collect()
+
+    assert frame["price"].dtype == pl.Float64
+    assert frame["price"].to_list() == [0.125, 1.25, 2.375, 10.5]
+
+
+def test_a_detected_thousands_separator_is_applied(tmp_path: Path) -> None:
+    # FIXES Q10
+    """The sniffer found the comma groups and the loader left them as text."""
+    path = tmp_path / "amounts.csv"
+    path.write_bytes(b'id,amount\n1,"1,234.56"\n2,"2,345.00"\n3,"10,000.25"\n')
+
+    frame = load(sniff(path)).collect()
+
+    assert frame["amount"].dtype == pl.Float64
+    assert frame["amount"].to_list() == [1234.56, 2345.0, 10000.25]
+
+
+def test_dot_thousands_with_a_decimal_comma_are_applied(samples: dict[str, Path]) -> None:
+    # FIXES Q10
+    frame = load(sniff(samples["grouped_csv"])).collect()
+
+    assert frame["population"].to_list() == [3664088, 1852478, 1488202]
+    assert frame["area"].to_list() == [891.68, 755.22, 310.70]
+
+
+def test_a_late_cp1252_byte_loads(tmp_path: Path) -> None:
+    # FIXES Q10
+    path = tmp_path / "late.csv"
+    path.write_bytes(
+        b"id,name\n"
+        + b"".join(b"%d,plain ascii name %d\n" % (i, i) for i in range(600))
+        + "601,Café Müller\n".encode("cp1252")
+    )
+
+    frame = load(sniff(path)).collect()
+
+    assert frame["name"][-1] == "Café Müller"
+
+
+def test_polish_text_loads_intact(tmp_path: Path) -> None:
+    # FIXES Q10
+    path = tmp_path / "miasta.csv"
+    text = "id,miasto\n" + "".join(f"{i},Warszawa\n" for i in range(300)) + "301,Łódź\n"
+    path.write_bytes(text.encode("cp1250"))
+
+    assert load(sniff(path)).collect()["miasto"][-1] == "Łódź"

@@ -273,3 +273,27 @@ def test_a_constant_note_still_quotes_an_ordinary_value(tmp_path: Path) -> None:
 
     constant = next(i for i in profile(sniff(path)).issues if i.kind == "constant")
     assert "'alpha'" in constant.message
+
+
+def test_currency_amounts_are_numeric_text(tmp_path: Path) -> None:
+    # FIXES Q10
+    """ "$1,234.56" is a number with a currency sign and a comma, not prose."""
+    path = tmp_path / "orders_textnum.csv"
+    amounts = ["$441.25", '"$6,978.72"', '"$1,234.56"', "$12.00", "-$5.10"]
+    rows = "\n".join(f"{102000 + i},North,{amounts[i % 5]}" for i in range(40))
+    path.write_text(f"order_id,region,revenue\n{rows}\n", encoding="utf-8")
+
+    column = next(c for c in profile(sniff(path)).columns if c.name == "revenue")
+
+    assert column.numeric_text
+
+
+def test_prose_with_a_dollar_sign_is_not_numeric_text(tmp_path: Path) -> None:
+    # FIXES Q10
+    path = tmp_path / "notes.csv"
+    rows = "\n".join(f"{i},costs about $5 more" for i in range(40))
+    path.write_text(f"order_id,note\n{rows}\n", encoding="utf-8")
+
+    column = next(c for c in profile(sniff(path)).columns if c.name == "note")
+
+    assert not column.numeric_text

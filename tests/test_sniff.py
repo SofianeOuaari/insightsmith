@@ -399,3 +399,72 @@ def test_a_european_file_still_reads_as_european(tmp_path: Path) -> None:
     assert spec.dialect is not None
     assert spec.dialect.decimal == ","
     assert spec.dialect.thousands is None
+
+
+_LATE_CP1252 = (
+    b"id,name\n"
+    + b"".join(b"%d,plain ascii name %d\n" % (i, i) for i in range(600))
+    + "601,Café Müller\n".encode("cp1252")
+)
+_SPARSE_POLISH = (
+    "id,miasto\n" + "".join(f"{i},Warszawa\n" for i in range(300)) + "301,Łódź\n302,Gdańsk\n"
+).encode("cp1250")
+
+
+def test_three_decimal_places_are_not_thousands_groups(tmp_path: Path) -> None:
+    # FIXES Q10
+    """0.125 and 10.500 fit the 1.234 pattern, but nothing says the dot groups."""
+    path = tmp_path / "prices.csv"
+    path.write_bytes(b"id,price\n1,0.125\n2,1.250\n3,2.375\n4,10.500\n")
+
+    spec = sniff(path)
+
+    assert spec.dialect is not None
+    assert spec.dialect.decimal == "."
+    assert spec.dialect.thousands is None
+
+
+def test_a_non_ascii_byte_after_the_first_sample_is_not_missed(tmp_path: Path) -> None:
+    # FIXES Q10
+    """14.8 KB of ASCII, then cp1252: the first 8 KB said ascii and loading failed."""
+    path = tmp_path / "late.csv"
+    path.write_bytes(_LATE_CP1252)
+
+    spec = sniff(path)
+
+    assert spec.encoding == "cp1252"
+    assert any("later" in warning for warning in spec.warnings), spec.warnings
+
+
+def test_polish_text_stays_cp1250(tmp_path: Path) -> None:
+    # FIXES Q10
+    """charset-normalizer said cp1250 and the sparse-byte rule overruled it."""
+    path = tmp_path / "miasta.csv"
+    path.write_bytes(_SPARSE_POLISH)
+
+    spec = sniff(path)
+
+    assert spec.encoding == "cp1250"
+    assert "Łódź" in path.read_bytes().decode(spec.encoding)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "301,à la carte\n302,crème brûlée\n",
+        "301,La Coruña\n302,Cádiz\n",
+        "301,Köln\n302,Düsseldorf\n",
+    ],
+)
+def test_sparse_western_text_still_reads_as_cp1252(tmp_path: Path, text: str) -> None:
+    # FIXES Q10
+    """charset-normalizer says cp1250 for these too.
+
+    None of them holds a byte that only cp1250 reads as a letter.
+    """
+    path = tmp_path / "west.csv"
+    path.write_bytes(
+        ("id,name\n" + "".join(f"{i},plain\n" for i in range(300)) + text).encode("cp1252")
+    )
+
+    assert sniff(path).encoding == "cp1252"

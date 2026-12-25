@@ -58,8 +58,9 @@ app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
     help=(
-        "Agentic data consultant. Ships the no-LLM foundation so far: detect, load and "
-        "profile data, and size local models against your hardware."
+        "An agentic data consultant that runs on your own machine. It profiles a data "
+        "file, answers questions by writing and running code, checks the statistics, "
+        "and forges a report."
     ),
 )
 console = Console()

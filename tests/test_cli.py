@@ -28,6 +28,25 @@ def test_no_args_shows_help() -> None:
     assert "look" in result.stdout
 
 
+def test_help_describes_what_ismith_does_now() -> None:
+    # Written when only profiling existed, it still said so after ask, chat and forge.
+    text = " ".join(runner.invoke(app, ["--help"]).stdout.split())
+    assert "so far" not in text
+    assert "answers questions" in text
+    assert "forges a report" in text
+
+
+@pytest.mark.parametrize("command", ["look", "ask", "forge"])
+def test_a_path_that_is_not_a_file_is_said_in_words(command: str, tmp_path: Path) -> None:
+    # Both used to print the bare path after "error:", which says nothing.
+    extra = ["what is the total?"] if command == "ask" else []
+    missing = runner.invoke(app, [command, str(tmp_path / "nope.csv"), *extra])
+    folder = runner.invoke(app, [command, str(tmp_path), *extra])
+    assert missing.exit_code == folder.exit_code == 1
+    assert "no such file" in " ".join(missing.stderr.split())
+    assert "is a folder, not a data file" in " ".join(folder.stderr.split())
+
+
 def test_look_renders_tables(samples: dict[str, Path]) -> None:
     result = runner.invoke(app, ["look", str(samples["csv"])])
     assert result.exit_code == 0

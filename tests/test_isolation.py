@@ -362,3 +362,21 @@ def test_a_bubblewrap_that_vanishes_mid_session_fails_the_run_not_the_program(
     assert not outcome.ok
     assert "could not start bubblewrap" in outcome.traceback
     assert outcome.isolated
+
+
+def test_packages_chained_in_from_another_environment_are_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FIXES X1: `uv run --with` and similar tools chain environments with .pth
+    # files, and a package found there must still import under isolation.
+    chained = tmp_path / "other-env" / "lib" / "python3.11" / "site-packages"
+    chained.mkdir(parents=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(sys, "path", [str(project), *sys.path, str(chained)])
+
+    argv = bwrap_command("bwrap", tmp_path / "work", ["python"])
+    read_only = [src for flag, src in pairwise(argv) if flag == "--ro-bind"]
+
+    assert str(chained.resolve()) in read_only
+    assert str(project.resolve()) not in read_only, "a script's own folder is not a library"

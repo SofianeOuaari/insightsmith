@@ -218,6 +218,12 @@ def _python_roots() -> list[str]:
 
     Both the path as Python reports it and its real path are kept: the child is
     started by the first, and symlinks inside a virtualenv point at the second.
+
+    ``site-packages`` directories on ``sys.path`` count too, wherever they are.
+    ``uv run --with`` and similar tools chain environments together with
+    ``.pth`` files, and a package that imports here must import in the child.
+    The rest of ``sys.path`` stays out: its first entry is the script's own
+    folder, or the working directory, and either can be the user's data.
     """
     candidates = {
         sys.prefix,
@@ -228,6 +234,9 @@ def _python_roots() -> list[str]:
     }
     for key in ("stdlib", "platstdlib", "purelib", "platlib"):
         candidates.add(sysconfig.get_path(key))
+    for entry in sys.path:
+        if entry and Path(entry).name in ("site-packages", "dist-packages"):
+            candidates.add(entry)
     paths = set()
     for candidate in candidates:
         if candidate and Path(candidate).is_dir():

@@ -20,6 +20,7 @@ leaves the machine.
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -45,6 +46,8 @@ MIN_ROWS: Final = 30
 MIN_GROUP_ROWS: Final = 5
 #: Fraction of a column that must be outlying before Pearson is the wrong tool.
 OUTLIER_RATE: Final = 0.01
+#: |Pearson - Spearman| past which a few rows are deciding the correlation.
+SPEARMAN_GAP: Final = 0.3
 #: |skew| past which the mean stops describing a typical value.
 SKEW_LIMIT: Final = 2.0
 #: Null rate worth mentioning when the code never acknowledges it.
@@ -122,17 +125,21 @@ def review(
     profile: Profile,
     frame: pl.DataFrame | None = None,
     value: Any = None,
+    source: pl.DataFrame | None = None,
 ) -> list[Caveat]:
     """Every caveat that can be measured, most serious first.
 
     ``frame`` is the result when the answer is a table, ``value`` when it is a
-    single number. Neither is sent anywhere — the checks run here.
+    single number. ``source`` is the data the code ran on, for the checks that
+    have to recompute something. None of it is sent anywhere — the checks run
+    here.
     """
     found = [
         _sampled_source(profile),
         _small_source(profile),
         _tiny_groups(frame),
         _correlation_on_outliers(code, profile),
+        _spearman_gap(code, source),
         _mean_on_skewed(code, profile),
         _unacknowledged_nulls(code, profile),
         _multiple_comparisons(frame),
@@ -252,6 +259,45 @@ def _correlation_on_outliers(code: str, profile: Profile) -> Caveat | None:
             'or hide this number entirely — check it against method="spearman".'
         ),
     )
+
+
+def _spearman_gap(code: str, source: pl.DataFrame | None) -> Caveat | None:
+    """Pearson decided by a handful of rows, measured on the data itself.
+
+    ``correlation-outliers`` waits for 1 % of a column to be outlying. Three
+    rows in 3,006 moved Pearson from -0.04 to 0.70 and it stayed silent. When
+    Pearson and Spearman disagree by this much, a few rows are steering the
+    number, however few they are.
+    """
+    if source is None or not _mentions(code, ("pl.corr", ".corr(", "pearson", "pearsonr")):
+        return None
+    if "spearman" in code.lower():
+        return None
+    numeric = [
+        name
+        for name, dtype in source.schema.items()
+        if dtype.is_numeric() and _named_in(name, code)
+    ]
+    for a, b in itertools.combinations(numeric, 2):
+        pair = source.select(a, b).drop_nulls()
+        pearson, spearman = pair.select(
+            pl.corr(a, b).alias("pearson"),
+            pl.corr(a, b, method="spearman").alias("spearman"),
+        ).row(0)
+        if not isinstance(pearson, float) or not isinstance(spearman, float):
+            continue
+        if not (_finite(pearson) and _finite(spearman)) or abs(pearson - spearman) < SPEARMAN_GAP:
+            continue
+        return Caveat(
+            code="spearman-gap",
+            severity=Severity.SERIOUS,
+            message=(
+                f"on the full data, {a} and {b} have a Pearson correlation of {pearson:.2f} "
+                f"but a Spearman correlation of {spearman:.2f}. A gap that wide means a few "
+                "rows are deciding the Pearson figure; report Spearman, or check those rows."
+            ),
+        )
+    return None
 
 
 def _mean_on_skewed(code: str, profile: Profile) -> Caveat | None:

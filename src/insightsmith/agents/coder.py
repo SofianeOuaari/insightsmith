@@ -347,6 +347,7 @@ class CoderAgent(Agent):
                         card=card,
                         frame=outcome.frame,
                         value=outcome.value,
+                        source=frame,
                     )
                 last = len(history) + 1 >= max(1, attempts)
                 if critique is not None and critique.answered is False and not last:

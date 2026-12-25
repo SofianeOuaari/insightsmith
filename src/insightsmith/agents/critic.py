@@ -91,9 +91,16 @@ class CriticAgent(Agent):
         card: DatasetCard | None = None,
         frame: pl.DataFrame | None = None,
         value: Any = None,
+        source: pl.DataFrame | None = None,
     ) -> Critique:
-        """Everything that can be said about this answer, and how much survives."""
-        caveats = review(question=question, code=code, profile=profile, frame=frame, value=value)
+        """Everything that can be said about this answer, and how much survives.
+
+        ``source`` is the data the code ran on. It stays here: the checks that
+        recompute something read it, and the model never sees it.
+        """
+        caveats = review(
+            question=question, code=code, profile=profile, frame=frame, value=value, source=source
+        )
         answered, reason = self._answered(question, code, frame, value, card)
 
         # A measured wrong-question beats an asked one. `ungrouped-result` is the

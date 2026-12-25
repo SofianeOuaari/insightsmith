@@ -8,6 +8,7 @@ critic that flags everything is as useless as one that flags nothing.
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 import httpx
@@ -137,6 +138,75 @@ def test_spearman_is_the_answer_so_it_is_not_flagged(tmp_path: Path) -> None:
         profile=profile,
     )
     assert "correlation-outliers" not in _codes(caveats)
+
+
+def _leveraged(tmp_path: Path, rows: list[tuple[float, float]]):
+    """A profile and the source frame it came from, for the Pearson/Spearman check."""
+    frame = pl.DataFrame({"x": [r[0] for r in rows], "y": [r[1] for r in rows]})
+    path = tmp_path / "pairs.csv"
+    frame.write_csv(path)
+    profile, _ = profile_with_sample(sniff(path))
+    return profile, frame
+
+
+def test_three_rows_that_decide_pearson_are_flagged(tmp_path: Path) -> None:
+    # FIXES Q1
+    """0.1 % of the rows is below the outlier check's 1 %, and still moves Pearson."""
+    rng = random.Random(0)  # noqa: S311 - reproducible test data, not a secret
+    rows = [(rng.gauss(0, 1), rng.gauss(0, 1)) for _ in range(1000)]
+    profile, source = _leveraged(tmp_path, [*rows, (50.0, 50.0), (50.0, 50.0), (50.0, 50.0)])
+
+    caveats = review(
+        question="are x and y correlated?",
+        code='result = df.select(pl.corr("x", "y"))',
+        profile=profile,
+        source=source,
+    )
+
+    found = next(c for c in caveats if c.code == "spearman-gap")
+    assert found.severity is Severity.SERIOUS
+    assert "x" in found.message and "y" in found.message
+
+
+def test_a_clean_linear_pair_has_no_spearman_gap(tmp_path: Path) -> None:
+    # FIXES Q1
+    profile, source = _leveraged(tmp_path, [(float(i), 2.0 * i + 1) for i in range(200)])
+
+    caveats = review(
+        question="q", code='result = df.select(pl.corr("x", "y"))', profile=profile, source=source
+    )
+    assert "spearman-gap" not in _codes(caveats)
+
+
+def test_code_that_also_computes_spearman_has_no_spearman_gap(tmp_path: Path) -> None:
+    # FIXES Q1
+    rng = random.Random(0)  # noqa: S311 - reproducible test data, not a secret
+    rows = [(rng.gauss(0, 1), rng.gauss(0, 1)) for _ in range(1000)]
+    profile, source = _leveraged(tmp_path, [*rows, (50.0, 50.0), (50.0, 50.0), (50.0, 50.0)])
+
+    code = (
+        'result = df.select(pearson=pl.corr("x", "y"), '
+        'spearman=pl.corr("x", "y", method="spearman"))'
+    )
+    caveats = review(question="q", code=code, profile=profile, source=source)
+    assert "spearman-gap" not in _codes(caveats)
+
+
+def test_the_critic_agent_passes_the_source_frame_on(tmp_path: Path) -> None:
+    # FIXES Q1
+    rng = random.Random(0)  # noqa: S311 - reproducible test data, not a secret
+    rows = [(rng.gauss(0, 1), rng.gauss(0, 1)) for _ in range(1000)]
+    profile, source = _leveraged(tmp_path, [*rows, (50.0, 50.0), (50.0, 50.0), (50.0, 50.0)])
+    agent, _ = _critic(tmp_path, _judgement(True))
+
+    critique = agent.review(
+        question="q",
+        code='result = df.select(pl.corr("x", "y"))',
+        profile=profile,
+        frame=pl.DataFrame({"x": [0.7]}),
+        source=source,
+    )
+    assert "spearman-gap" in {c.code for c in critique.caveats}
 
 
 def test_a_mean_on_a_skewed_column_suggests_the_median(tmp_path: Path) -> None:

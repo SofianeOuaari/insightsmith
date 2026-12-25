@@ -6,8 +6,9 @@ import dataclasses
 import json
 import platform
 import shutil
+from collections.abc import Callable
 from enum import Enum
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Annotated, Any, Final, NoReturn
 
@@ -26,15 +27,19 @@ from insightsmith.agents.narrator import NarratorAgent, readable
 from insightsmith.config import DEFAULT_CONFIG_PATH, Config, ensure_config, load_config
 from insightsmith.critique import Critique, Verdict
 from insightsmith.engine import Engine
-from insightsmith.errors import InsightsmithError
+from insightsmith.errors import InsightsmithError, ProviderError
 from insightsmith.hardware.accel import Accelerator, detect_accelerators, detect_installed_models
 from insightsmith.hardware.probe import SystemInfo, probe_system, run_command, stream_command
 from insightsmith.hardware.recommend import (
     DEFAULT_CONTEXT,
+    Fit,
     Placement,
     Recommendation,
+    fit_configured,
+    free_memory_gb,
     load_catalog,
     recommend,
+    spec_from_ollama,
 )
 from insightsmith.io.sniff import CONFIDENCE_THRESHOLD, Compression, SourceSpec, sniff
 from insightsmith.llm.ollama import OllamaProvider
@@ -208,6 +213,10 @@ def ask(
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit the answer as JSON instead of tables.")
     ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Load the model even when it does not fit in free memory."),
+    ] = False,
 ) -> None:
     """Answer a question by writing and running code against the data."""
     spec = None
@@ -226,7 +235,7 @@ def ask(
     card = build_card(result, sample)
     try:
         chosen = engine or _configured(status).engine
-        _warm_up(Router(), "coder")
+        _warm_up(Router(), "coder", force=force)
         answer = CoderAgent(router=Router(), guide=guide, engine=chosen, recipes=recipes).answer(
             card,
             sample,
@@ -423,6 +432,10 @@ def forge(
         bool,
         typer.Option("--approve", help="Show each snippet and ask before running it."),
     ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Load the model even when it does not fit in free memory."),
+    ] = False,
 ) -> None:
     """Run a full pass over the data and forge it into a report.
 
@@ -445,7 +458,7 @@ def forge(
 
     asked = list(questions or [])
     try:
-        _warm_up(router, "coder" if asked else "planner")
+        _warm_up(router, "coder" if asked else "planner", force=force)
     except InsightsmithError as exc:
         _fail(exc)
     # Two lists, because they mean different things: a failure was attempted,
@@ -543,12 +556,15 @@ def forge(
         console.print(f"  {line}")
 
 
-def _warm_up(router: Router, role: str) -> None:
+def _warm_up(router: Router, role: str, *, force: bool = False) -> None:
     """Load the first model before the first question, saying so on stderr.
 
     A cold model otherwise loads inside the first request's timeout, and on a
     busy machine the load alone used it up. A model Ollama already holds is left
     alone, so a second question in a row costs one ``/api/ps``.
+
+    A model that needs more than the memory free right now is refused unless
+    ``force`` is set: Ollama would load it anyway, swap, and can freeze the machine.
     """
     reference = router.config.model_for(role)
     if reference is None:
@@ -565,6 +581,12 @@ def _warm_up(router: Router, role: str) -> None:
         loaded = set()  # the warm-up below says what is wrong, if anything is
     if _tagged(model) in loaded:
         return
+    estimate = _configured_fit(provider, model, _machine())
+    if estimate is not None and estimate[0].total_gb > estimate[1]:
+        warning = _too_big(model, *estimate)
+        if not force:
+            raise ProviderError(f"{warning} Use a smaller model, or pass --force.")
+        errors.print(f"[yellow]{escape(warning)} Loading it anyway (--force).[/]")
     errors.print(f"[dim]loading {escape(model)} …[/]")
     provider.warm_up(model)
 
@@ -572,6 +594,82 @@ def _warm_up(router: Router, role: str) -> None:
 def _tagged(model: str) -> str:
     """Ollama lists ``qwen3`` as ``qwen3:latest``."""
     return model if ":" in model else f"{model}:latest"
+
+
+#: The system and its accelerators, as a call that probes them.
+Machine = Callable[[], tuple[SystemInfo, list[Accelerator]]]
+
+
+def _machine() -> Machine:
+    """Probe on first use only, so a model of unknown size costs no probe."""
+
+    @cache
+    def probe() -> tuple[SystemInfo, list[Accelerator]]:
+        system = probe_system()
+        return system, detect_accelerators(system)
+
+    return probe
+
+
+def _configured_fit(
+    provider: OllamaProvider, model: str, machine: Machine
+) -> tuple[Fit, float] | None:
+    """What a configured model needs at the session's ``num_ctx``, and the memory free now.
+
+    The shape comes from ``/api/show``, or the file size from ``/api/tags`` when
+    the shape is incomplete. ``None`` when Ollama can tell neither: a guess here
+    would read as a measurement.
+    """
+    catalog = load_catalog()
+    try:
+        spec = spec_from_ollama(model, provider.show(model))
+        file_gb = None
+        if spec.params_b <= 0 or spec.default_quant not in catalog.bytes_per_param:
+            file_gb = provider.size_gb(model)
+            if file_gb is None:
+                return None
+    except InsightsmithError:
+        return None
+    system, accelerators = machine()
+    fit = fit_configured(
+        spec, catalog, system, accelerators, context=provider.num_ctx, file_gb=file_gb
+    )
+    return None if fit is None else (fit, free_memory_gb(system, accelerators))
+
+
+def _too_big(model: str, fit: Fit, free: float) -> str:
+    return (
+        f"{model} needs about {fit.total_gb:.0f} GB; this machine has {free:.0f} GB free. "
+        "It will swap and may freeze the machine."
+    )
+
+
+def _memory_entry(provider: OllamaProvider, model: str, machine: Machine) -> dict[str, Any]:
+    """The memory columns ``models`` and ``doctor`` show for one configured model."""
+    estimate = _configured_fit(provider, model, machine)
+    if estimate is None:
+        return {}
+    fit, free = estimate
+    try:
+        loaded = _tagged(model) in {_tagged(name) for name in provider.resident()}
+    except InsightsmithError:
+        loaded = False
+    return {
+        "memory_gb": round(fit.total_gb, 1),
+        "placement": fit.placement.value,
+        "free_gb": round(free, 1),
+        # Already loaded, its memory is part of what is in use.
+        "fits_free_memory": loaded or fit.total_gb <= free,
+    }
+
+
+def _memory_cell(row: dict[str, Any]) -> str:
+    if "memory_gb" not in row:
+        return "-"
+    cell = f"{row['memory_gb']:.1f} GB"
+    if not row["fits_free_memory"]:
+        cell += f" [yellow](only {row['free_gb']:.0f} GB free)[/]"
+    return cell
 
 
 #: Caveats that say a finding rests on groups too small to compare.
@@ -642,6 +740,10 @@ def chat(
         bool,
         typer.Option("--approve", help="Show each snippet and ask before running it."),
     ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Load the model even when it does not fit in free memory."),
+    ] = False,
 ) -> None:
     """Ask questions about one file, in a conversation that remembers.
 
@@ -670,7 +772,7 @@ def chat(
         show_code=show_code,
     )
     try:
-        _warm_up(Router(), "coder")
+        _warm_up(Router(), "coder", force=force)
     except InsightsmithError as exc:
         _fail(exc)
     repl.run(state, console=console, confirm=partial(_confirm, out=console) if approve else None)
@@ -812,6 +914,7 @@ def doctor(
     catalog = load_catalog()
     installed = detect_installed_models()
     picks = recommend(system, accelerators, catalog, context=context, installed=installed)
+    configured = _configured_rows(installed, lambda: (system, accelerators))
 
     if as_json:
         payload = {
@@ -820,11 +923,14 @@ def doctor(
             "context": context,
             "installed": installed,
             "recommendations": _as_dict(picks),
+            "configured": configured,
         }
         console.print_json(json.dumps(payload, default=str))
         return
 
     console.print(Panel(_machine_lines(system, accelerators), title="machine", expand=False))
+    if configured:
+        console.print(_configured_table(configured))
     if not picks:
         console.print("[yellow]nothing in the catalog fits this machine[/]")
         return
@@ -849,6 +955,7 @@ def models(
 
     rows: list[dict[str, Any]] = []
     router = Router(config=config)
+    machine = _machine()
     for role in sorted(config.roles):
         entry: dict[str, Any] = {"role": role, "model": config.roles[role]}
         try:
@@ -863,6 +970,8 @@ def models(
                 "context_window": route.capabilities.context_window,
                 "tool_calling": route.capabilities.tool_calling,
             }
+            if isinstance(route.provider, OllamaProvider):
+                entry |= _memory_entry(route.provider, route.model, machine)
         rows.append(entry)
 
     if as_json:
@@ -892,9 +1001,58 @@ def models(
     console.print(_models_table(rows))
 
 
+def _configured_rows(installed: list[str], machine: Machine) -> list[dict[str, Any]]:
+    """What each configured Ollama model needs, for the models this machine has.
+
+    A model Ollama does not hold is skipped: there is nothing to load, and
+    asking about it would only reach a server that may not be running.
+    """
+    have = {_tagged(name) for name in installed}
+    try:
+        config = load_config()
+    except InsightsmithError:
+        return []
+    router = Router(config=config)
+    rows: list[dict[str, Any]] = []
+    for role in sorted(config.roles):
+        name, model = split_model(config.roles[role])
+        if name != "ollama" or _tagged(model) not in have:
+            continue
+        try:
+            provider = router.provider_for(name)
+        except InsightsmithError:
+            continue
+        if isinstance(provider, OllamaProvider):
+            entry = _memory_entry(provider, model, machine)
+            if entry:
+                rows.append({"role": role, "model": model, "num_ctx": provider.num_ctx} | entry)
+    return rows
+
+
+def _configured_table(rows: list[dict[str, Any]]) -> Table:
+    table = Table(title="configured models", header_style="bold")
+    for name, justify in (
+        ("role", "left"),
+        ("model", "left"),
+        ("context", "right"),
+        ("memory", "right"),
+        ("placement", "left"),
+    ):
+        table.add_column(name, justify=justify)  # type: ignore[arg-type]
+    for row in rows:
+        table.add_row(
+            row["role"],
+            row["model"],
+            f"{row['num_ctx']:,}",
+            _memory_cell(row),
+            row["placement"],
+        )
+    return table
+
+
 def _models_table(rows: list[dict[str, Any]]) -> Table:
     table = Table(title="roles", header_style="bold")
-    for name in ("role", "model", "where", "context", "structured output"):
+    for name in ("role", "model", "where", "context", "structured output", "memory"):
         table.add_column(name)
     for row in rows:
         if not row["reachable"]:
@@ -904,6 +1062,7 @@ def _models_table(rows: list[dict[str, Any]]) -> Table:
                 "[red]unreachable[/]",
                 "-",
                 f"[dim]{row['detail'][:60]}[/]",
+                "-",
             )
             continue
         table.add_row(
@@ -912,6 +1071,7 @@ def _models_table(rows: list[dict[str, Any]]) -> Table:
             "[green]local[/]" if row["local"] else "[yellow]remote[/]",
             f"{row['context_window']:,}",
             row["strategy"].replace("_", " "),
+            _memory_cell(row),
         )
     return table
 

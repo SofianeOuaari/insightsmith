@@ -245,6 +245,16 @@ class OllamaProvider:
         body = self._request("GET", "/api/tags")
         return sorted(str(m.get("name", "")) for m in (body or {}).get("models", []))
 
+    def size_gb(self, model: str) -> float | None:
+        """``/api/tags`` — the size of the model file, or None if it is not listed."""
+        body = self._request("GET", "/api/tags")
+        wanted = {model, f"{model}:latest"}
+        for entry in (body or {}).get("models", []) if isinstance(body, dict) else []:
+            size = entry.get("size")
+            if str(entry.get("name", "")) in wanted and isinstance(size, int | float) and size > 0:
+                return float(size) / 1e9
+        return None
+
     def chat(
         self,
         model: str,

@@ -966,3 +966,154 @@ def test_a_sound_answer_still_shows_its_verdict_last(monkeypatch) -> None:
     text = console.export_text()
 
     assert text.index("statistic") < text.index("sound")
+
+
+def _show_body(name: str) -> dict:
+    path = Path(__file__).parent / "fixtures" / "ollama" / f"show_{name}.json"
+    return dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _laptop(monkeypatch) -> None:
+    """16 GB in all, 9 GB of it free, no GPU. Nothing real is probed."""
+    from insightsmith.hardware.probe import CpuInfo, MemoryInfo, SystemInfo
+
+    system = SystemInfo(
+        os_name="Linux",
+        os_release="6.8.0",
+        arch="x86_64",
+        cpu=CpuInfo(model="Test CPU", physical_cores=8, logical_cores=16),
+        memory=MemoryInfo(total_gb=16.0, available_gb=9.0),
+        disk_free_gb=500.0,
+    )
+    monkeypatch.setattr("insightsmith.cli.probe_system", lambda: system)
+    monkeypatch.setattr("insightsmith.cli.detect_accelerators", lambda _: [])
+
+
+def _sized_ollama(monkeypatch, tmp_path: Path, model: str, show: dict, paths: list[str]):
+    """Ollama as a mock that holds ``model`` with this shape. Nothing is pulled or loaded."""
+    import httpx
+
+    from insightsmith.llm.ollama import OllamaProvider
+
+    body = json.dumps({"code": "result = float(df['revenue'].sum())"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=show)
+        if request.url.path in ("/api/ps", "/api/tags"):
+            return httpx.Response(200, json={"models": []})
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"response": "", "done": True})
+        return httpx.Response(
+            200, json={"model": "m", "message": {"role": "assistant", "content": body}}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        "insightsmith.llm.registry.OllamaProvider", lambda **_: OllamaProvider(client=client)
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[roles]\ncoder = "ollama/{model}"\nplanner = "ollama/{model}"\n'
+        f'cheap = "ollama/{model}"\ncritic = "ollama/{model}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+    data = tmp_path / "sales.csv"
+    data.write_text("region,revenue\nnorth,120\nsouth,80\neast,95\n", encoding="utf-8")
+    return client, data
+
+
+@pytest.mark.parametrize("command", ["ask", "chat", "forge"])
+def test_a_model_too_big_for_free_memory_is_not_loaded(
+    tmp_path: Path, monkeypatch, command: str
+) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    paths: list[str] = []
+    client, data = _sized_ollama(monkeypatch, tmp_path, "qwen3:32b", _show_body("qwen3_32b"), paths)
+    monkeypatch.setattr("insightsmith.cli.repl.run", lambda *a, **k: paths.append("repl"))
+    argv = {
+        "ask": ["ask", str(data), "total?"],
+        "chat": ["chat", str(data)],
+        "forge": ["forge", str(data), "total?", "--out", str(tmp_path / "out")],
+    }[command]
+
+    result = runner.invoke(app, argv)
+    client.close()
+
+    assert result.exit_code == 1
+    assert "qwen3:32b needs about 24 GB; this machine has 9 GB free" in result.stderr
+    assert "may freeze the machine" in result.stderr
+    assert "--force" in result.stderr
+    assert "/api/generate" not in paths and "/api/chat" not in paths and "repl" not in paths
+
+
+def test_force_loads_a_model_that_does_not_fit(tmp_path: Path, monkeypatch) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    paths: list[str] = []
+    client, data = _sized_ollama(monkeypatch, tmp_path, "qwen3:32b", _show_body("qwen3_32b"), paths)
+
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json", "--force"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "needs about 24 GB" in result.stderr, "it still says so"
+    assert "/api/generate" in paths
+
+
+def test_an_8b_model_on_the_same_machine_loads(tmp_path: Path, monkeypatch) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    paths: list[str] = []
+    client, data = _sized_ollama(monkeypatch, tmp_path, "qwen3:8b", _show_body("qwen3_8b"), paths)
+
+    result = runner.invoke(app, ["ask", str(data), "total?", "--json"])
+    client.close()
+
+    assert result.exit_code == 0, result.output
+    assert "needs about" not in result.stderr
+    assert json.loads(result.stdout)["value"] == 295.0
+
+
+def test_models_shows_what_each_configured_model_needs(
+    tmp_path: Path, monkeypatch, stub_ollama
+) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    stub_ollama(_show_body("qwen3_32b"))
+    config = tmp_path / "config.toml"
+    config.write_text('[roles]\nplanner = "ollama/qwen3:32b"\n', encoding="utf-8")
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+
+    table = runner.invoke(app, ["models"])
+    payload = json.loads(runner.invoke(app, ["models", "--json"]).stdout)
+
+    assert table.exit_code == 0, table.output
+    assert "24.0 GB" in table.stdout
+    planner = next(r for r in payload["roles"] if r["role"] == "planner")
+    assert planner["memory_gb"] == pytest.approx(24.0, abs=0.1)
+    assert planner["fits_free_memory"] is False
+
+
+def test_doctor_shows_what_the_configured_models_need(
+    tmp_path: Path, monkeypatch, stub_ollama
+) -> None:
+    # FIXES H2
+    _laptop(monkeypatch)
+    monkeypatch.setattr("insightsmith.cli.detect_installed_models", lambda: ["qwen3:32b"])
+    stub_ollama(_show_body("qwen3_32b"))
+    config = tmp_path / "config.toml"
+    config.write_text('[roles]\ncoder = "ollama/qwen3:32b"\n', encoding="utf-8")
+    monkeypatch.setenv("INSIGHTSMITH_CONFIG", str(config))
+
+    result = runner.invoke(app, ["doctor"])
+    payload = json.loads(runner.invoke(app, ["doctor", "--json"]).stdout)
+
+    assert result.exit_code == 0, result.output
+    assert "configured models" in result.stdout
+    assert "24.0 GB" in result.stdout
+    coder = next(r for r in payload["configured"] if r["role"] == "coder")
+    assert coder["model"] == "qwen3:32b" and coder["fits_free_memory"] is False

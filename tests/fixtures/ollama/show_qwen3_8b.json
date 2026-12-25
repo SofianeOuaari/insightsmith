@@ -1,0 +1,21 @@
+{
+  "capabilities": [
+    "completion",
+    "tools"
+  ],
+  "details": {
+    "family": "qwen3",
+    "parameter_size": "8.2B",
+    "quantization_level": "Q4_K_M"
+  },
+  "model_info": {
+    "general.architecture": "qwen3",
+    "general.parameter_count": 8190735360,
+    "qwen3.block_count": 36,
+    "qwen3.attention.head_count": 32,
+    "qwen3.attention.head_count_kv": 8,
+    "qwen3.attention.key_length": 128,
+    "qwen3.embedding_length": 4096,
+    "qwen3.context_length": 40960
+  }
+}

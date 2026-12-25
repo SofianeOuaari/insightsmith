@@ -6,7 +6,6 @@
 
 **An agentic data consultant that runs on your own machine.**
 
-[![CI](https://github.com/SofianeOuaari/insightsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/SofianeOuaari/insightsmith/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/insightsmith.svg)](https://pypi.org/project/insightsmith/)
 [![Python](https://img.shields.io/pypi/pyversions/insightsmith.svg)](https://pypi.org/project/insightsmith/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)

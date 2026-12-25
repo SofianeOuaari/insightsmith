@@ -278,7 +278,10 @@ def test_a_combined_series_renders_in_both_forms() -> None:
     frame = _cube(regions=2, segments=2)
 
     assert render_png(spec, frame).startswith(b"\x89PNG")
-    assert "region0 · segment1" in render_html(spec, frame)
+    # plotly writes the dot as is when orjson is installed, and as \u00b7 when it is not
+    name = "region0 · segment1"
+    html = render_html(spec, frame)
+    assert name in html or json.dumps(name)[1:-1] in html
 
 
 # --------------------------------------------------------------------------- #

@@ -3,6 +3,25 @@
 All notable changes to this project are documented here. This file is generated
 by [git-cliff](https://github.com/orhun/git-cliff) from the commit history.
 
+## [1.0.0] - 2026-12-25
+
+### Bug fixes
+
+- **privacy**: Keep free-text values off the dataset card by default
+- **sandbox**: Bind every site-packages on sys.path under bubblewrap
+- **cli**: Say what ismith does in --help, and what is wrong with a bad path
+- **io**: Stop telling SPSS, Stata and SAS users support arrives in 0.9.0
+- **sandbox**: Bind the link a uv venv's python points through under bubblewrap
+
+### Documentation
+
+- **readme**: Drop the PyPI version badge
+
+### Features
+
+- **sandbox**: Run generated code under bubblewrap on Linux, set by [sandbox] isolation
+- **config**: Freeze config keys and --json output for 1.0
+
 ## [0.10.0] - 2026-12-25
 
 ### Bug fixes

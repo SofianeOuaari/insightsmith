@@ -343,8 +343,26 @@ def _spearman_gap(code: str, source: pl.DataFrame | None) -> Caveat | None:
     return None
 
 
+#: A mean written by hand: a sum over a row count, however the count is spelled.
+_SUM_OVER_COUNT: Final = re.compile(
+    r"\.sum\(\)\s*/\s*(?:pl\.len\(\)|pl\.count\(\)|len\(|[\w\]\[\"'.()]*\.(?:count|len)\(\)"
+    r"|[\w\]\[\"'.]*\.(?:height|shape\[0\]))"
+)
+#: Library means, and "mean" named as an aggregation.
+_LIBRARY_MEANS: Final = (
+    "np.mean",
+    "np.nanmean",
+    "np.average",
+    "statistics.mean",
+    '"mean"',
+    "'mean'",
+)
+
+
 def _mean_on_skewed(code: str, profile: Profile) -> Caveat | None:
-    if not _mentions(code, (".mean(", "pl.mean")):
+    if not (
+        _mentions(code, (".mean(", "pl.mean", *_LIBRARY_MEANS)) or _SUM_OVER_COUNT.search(code)
+    ):
         return None
     skewed = [
         column.name

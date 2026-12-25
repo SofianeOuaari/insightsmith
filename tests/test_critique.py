@@ -219,6 +219,36 @@ def test_a_mean_on_a_skewed_column_suggests_the_median(tmp_path: Path) -> None:
     assert "median" in found.message
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        'result = df.select(pl.col("revenue").sum() / pl.len())',
+        'result = df["revenue"].sum() / df.height',
+        'result = df["revenue"].sum() / len(df)',
+        'result = df.select(pl.col("revenue").sum() / pl.col("revenue").count())',
+        'result = float(np.nanmean(df["revenue"].to_numpy()))',
+        'result = float(np.average(df["revenue"].to_numpy()))',
+        'result = df.to_pandas().groupby("region")["revenue"].agg(np.mean)',
+        'result = df.to_pandas().groupby("region").agg({"revenue": "mean"})',
+    ],
+)
+def test_a_mean_written_by_hand_on_a_skewed_column_is_flagged(tmp_path: Path, code: str) -> None:
+    # FIXES Q14
+    rows = "\n".join(f"r{i % 3},1" for i in range(200))
+    profile, _ = _profile(tmp_path, f"region,revenue\n{rows}\nr0,50000\nr1,60000\nr2,70000\n")
+
+    assert "mean-on-skewed" in _codes(review(question="q", code=code, profile=profile))
+
+
+def test_a_mean_written_by_hand_on_a_symmetric_column_is_not(tmp_path: Path) -> None:
+    # FIXES Q14
+    rows = "\n".join(f"r{i % 3},{i % 10}" for i in range(200))
+    profile, _ = _profile(tmp_path, f"region,revenue\n{rows}\n")
+    code = 'result = df.select(pl.col("revenue").sum() / pl.len())'
+
+    assert "mean-on-skewed" not in _codes(review(question="q", code=code, profile=profile))
+
+
 def test_nulls_the_code_never_mentions_are_surfaced(tmp_path: Path) -> None:
     # Real column names on purpose: csv.Sniffer compares field lengths, so a
     # header of "k,v" over values of "a,1" gives it nothing to detect.

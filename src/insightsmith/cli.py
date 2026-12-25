@@ -24,7 +24,7 @@ from insightsmith.agents.critic import CriticAgent
 from insightsmith.agents.ideation import MAX_IDEAS, Idea, IdeationAgent
 from insightsmith.agents.narrator import NarratorAgent, readable
 from insightsmith.config import DEFAULT_CONFIG_PATH, Config, ensure_config, load_config
-from insightsmith.critique import Critique
+from insightsmith.critique import Critique, Verdict
 from insightsmith.engine import Engine
 from insightsmith.errors import InsightsmithError
 from insightsmith.hardware.accel import Accelerator, detect_accelerators, detect_installed_models
@@ -304,6 +304,12 @@ def _render_answer(answer: Answer, *, show_code: bool, narrative: str = "") -> N
     if answer.explanation:
         console.print(answer.explanation)
 
+    # Read after the number, "do not rely on this" comes too late.
+    unsound = answer.critique is not None and answer.critique.verdict is Verdict.UNSOUND
+    if unsound:
+        _render_critique(answer.critique)
+        console.print()
+
     if answer.frame is not None:
         table = Table(header_style="bold")
         for column in answer.frame.columns:
@@ -323,7 +329,8 @@ def _render_answer(answer: Answer, *, show_code: bool, narrative: str = "") -> N
     retries = len(answer.attempts) - 1
     if retries > 0:
         console.print(f"[dim]took {retries} retry(s) after a failure[/]")
-    _render_critique(answer.critique)
+    if not unsound:
+        _render_critique(answer.critique)
 
 
 #: How each verdict reads at a glance, and the colour it wears.

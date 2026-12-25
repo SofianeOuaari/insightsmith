@@ -37,9 +37,10 @@ from insightsmith.profiling.card import DatasetCard
 __all__ = ["ANSWERED_SCHEMA", "CriticAgent"]
 
 #: Findings that arithmetic settles, and that rewriting the snippet can fix. A
-#: model's opinion does not get to overrule these, and both are worth a retry:
-#: one answered a different question, the other computed nothing at all.
-_MEASURED_WRONG: Final = frozenset({"ungrouped-result", "empty-result"})
+#: model's opinion does not get to overrule these, and all are worth a retry:
+#: one answered a different question, one computed nothing at all, and a NaN or
+#: an infinity cannot be the answer to anything.
+_MEASURED_WRONG: Final = frozenset({"ungrouped-result", "empty-result", "non-finite"})
 
 ANSWERED_SCHEMA: Final[dict[str, Any]] = {
     "type": "object",

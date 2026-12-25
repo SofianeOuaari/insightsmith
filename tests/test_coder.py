@@ -383,6 +383,25 @@ def test_a_snippet_that_answers_the_wrong_question_is_sent_back(tmp_path: Path, 
     assert answer.critique is not None and answer.critique.verdict is not Verdict.UNSOUND
 
 
+def test_a_non_finite_result_is_sent_back(tmp_path: Path, data) -> None:
+    # FIXES Q13
+    card, frame = data
+    profile, _ = profile_with_sample(sniff(tmp_path / "sales.csv"))
+    agent, prompts = _agent(
+        tmp_path,
+        _code("result = pl.DataFrame({'t': [float('nan')]})"),
+        _code("result = float(df['revenue'].mean())"),
+    )
+    critic = _critic_router(tmp_path, True)
+
+    answer = agent.answer(card, frame, "mean revenue?", critic=critic, profile=profile)
+
+    assert len(prompts) == 2, "a NaN cannot be right, so the coder is asked again"
+    assert "non-finite" in prompts[1]
+    assert "critic rejected" in (answer.attempts[0].error or "")
+    assert answer.frame is None and answer.value is not None
+
+
 def test_statistical_caveats_never_trigger_a_retry(tmp_path: Path, data) -> None:
     """Rewriting the snippet cannot make the data less skewed, so it rides along."""
     card, frame = data

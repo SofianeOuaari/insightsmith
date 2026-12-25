@@ -910,3 +910,59 @@ def test_an_empty_file_says_it_is_empty(samples: dict[str, Path]) -> None:
     assert result.exit_code == 1
     assert "file is empty" in result.stderr
     assert "could not be determined" not in result.stderr
+
+
+def test_an_unsound_answer_shows_its_verdict_before_the_table(monkeypatch) -> None:
+    # FIXES Q13
+    import polars as pl
+    from rich.console import Console
+
+    from insightsmith import cli
+    from insightsmith.agents.coder import Answer
+    from insightsmith.critique import Caveat, Critique, Severity, Verdict
+
+    console = Console(width=100, record=True, force_terminal=False, no_color=True)
+    monkeypatch.setattr(cli, "console", console)
+    critique = Critique(
+        verdict=Verdict.UNSOUND,
+        caveats=[Caveat("non-finite", Severity.SERIOUS, "t holds 1 non-finite value(s)")],
+    )
+    answer = Answer(
+        question="is the gap significant?",
+        code="result = df",
+        kind="frame",
+        frame=pl.DataFrame({"statistic": [float("nan")]}),
+        critique=critique,
+    )
+
+    cli._render_answer(answer, show_code=False, narrative="The gap is significant.")
+    text = console.export_text()
+
+    assert text.index("unsound") < text.index("statistic")
+    assert text.index("non-finite value") < text.index("statistic")
+    assert text.count("unsound") == 1, "the verdict is moved, not repeated"
+
+
+def test_a_sound_answer_still_shows_its_verdict_last(monkeypatch) -> None:
+    # FIXES Q13
+    import polars as pl
+    from rich.console import Console
+
+    from insightsmith import cli
+    from insightsmith.agents.coder import Answer
+    from insightsmith.critique import Critique, Verdict
+
+    console = Console(width=100, record=True, force_terminal=False, no_color=True)
+    monkeypatch.setattr(cli, "console", console)
+    answer = Answer(
+        question="q",
+        code="result = df",
+        kind="frame",
+        frame=pl.DataFrame({"statistic": [2.5]}),
+        critique=Critique(verdict=Verdict.SOUND),
+    )
+
+    cli._render_answer(answer, show_code=False)
+    text = console.export_text()
+
+    assert text.index("statistic") < text.index("sound")

@@ -22,7 +22,7 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.agents.base import Agent
-from insightsmith.critique import Critique
+from insightsmith.critique import Critique, Severity, Verdict
 from insightsmith.profiling.pii import mask_value
 
 __all__ = ["NARRATIVE_SCHEMA", "NarratorAgent", "readable"]
@@ -106,7 +106,11 @@ class NarratorAgent(Agent):
         detail = str(payload.get("detail") or "").strip()
         if headline and detail and headline[-1] not in ".!?":
             headline += "."
-        return f"{headline} {detail}".strip()
+        story = f"{headline} {detail}".strip()
+        if story and critique is not None and critique.verdict is Verdict.UNSOUND:
+            # Written here, not left to the model: a small one may skip it.
+            story = f"{_unreliable(critique)} {story}"
+        return story
 
 
 def readable(value: Any) -> str:
@@ -181,6 +185,24 @@ def _describe(
     if critique is not None and critique.caveats:
         parts += ["", "Caveats already established about this result:"]
         parts += [f"- {caveat.message}" for caveat in critique.caveats]
+    if critique is not None and critique.verdict is Verdict.UNSOUND:
+        parts += [
+            "",
+            "This result is not reliable. The reader is told so before your text, so do "
+            "not present any number in it as a finding.",
+        ]
 
     parts += ["", "Say what this shows."]
     return "\n".join(parts)
+
+
+def _unreliable(critique: Critique) -> str:
+    """The sentence an unsound result opens with: that it is unreliable, and why."""
+    serious = [c for c in critique.caveats if c.severity is Severity.SERIOUS]
+    reasons = serious or critique.caveats
+    why = (reasons[0].message if reasons else critique.answered_reason).strip()
+    if not why:
+        return "This result is not reliable."
+    if why[-1] not in ".!?":
+        why += "."
+    return f"This result is not reliable: {why}"

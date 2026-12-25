@@ -152,3 +152,34 @@ def test_a_narration_that_fails_costs_the_reader_nothing(tmp_path: Path) -> None
     agent, _ = _narrator(tmp_path, "not json at all")
 
     assert agent.narrate("q", frame=pl.DataFrame({"k": ["a"], "v": [1.0]})) == ""
+
+
+def test_an_unsound_result_is_narrated_as_unreliable_first(tmp_path: Path) -> None:
+    # FIXES Q13
+    agent, prompts = _narrator(
+        tmp_path, json.dumps({"headline": "The t statistic is nan.", "detail": "Nothing else."})
+    )
+    critique = Critique(
+        verdict=Verdict.UNSOUND,
+        caveats=[
+            Caveat("mean-on-skewed", Severity.WARNING, "revenue is heavily skewed."),
+            Caveat("non-finite", Severity.SERIOUS, "t holds 1 non-finite value(s)."),
+        ],
+    )
+
+    story = agent.narrate("q", frame=pl.DataFrame({"t": [float("nan")]}), critique=critique)
+
+    assert story.startswith("This result is not reliable: t holds 1 non-finite value(s).")
+    assert story.endswith("The t statistic is nan. Nothing else.")
+    assert "not reliable" in prompts[0], "the model is told too, so it does not sell the number"
+
+
+def test_a_qualified_result_gets_no_warning_sentence(tmp_path: Path) -> None:
+    # FIXES Q13
+    agent, _ = _narrator(tmp_path, json.dumps({"headline": "h.", "detail": "d."}))
+    critique = Critique(
+        verdict=Verdict.QUALIFIED,
+        caveats=[Caveat("mean-on-skewed", Severity.WARNING, "revenue is heavily skewed.")],
+    )
+
+    assert agent.narrate("q", frame=pl.DataFrame({"v": [1.0]}), critique=critique) == "h. d."

@@ -274,8 +274,11 @@ Worth stating plainly, in advance.
   statistic is marked `estimated`. Row counts stay exact, distributions are
   approximate, and an answer computed on such a file carries a caveat.
 - **PII masking is best-effort.** It catches values that look like contact details
-  or identifiers. It cannot recognise a name in free text or an identifier in a
-  format it has not seen. If data must not leave the machine, set `local_only`.
+  or identifiers, but it can't recognise a name. That's why free-text columns,
+  like notes or descriptions, show only their length on the card and never their
+  values. A name in a short category column, or an identifier in a format it
+  hasn't seen, still gets through. If data must not leave the machine, set
+  `local_only`.
 - **`--chart` often has nothing to draw.** Roughly two answers in five are a
   single number, and the chart is skipped with the reason given rather than a
   meaningless figure produced.

@@ -45,8 +45,13 @@ _MASK_TOKENS: Final[dict[str, str]] = {
     "national_id": "<id>",
     "card": "<card>",
     "phone": "<phone>",
+    "text": "<text>",
 }
 _MAX_CELL_CHARS: Final = 40
+#: What a free-text cell reads as in the examples. A notes or comments column
+#: carries names no pattern can recognise, so its values stay off the card and
+#: only its shape is described: length and how often it is empty.
+_FREE_TEXT: Final = _MASK_TOKENS["text"]
 
 
 @dataclass(slots=True)
@@ -111,6 +116,7 @@ def build_card(
     examples: int = DEFAULT_EXAMPLES,
     max_bytes: int = MAX_CARD_BYTES,
     include_examples: bool = True,
+    include_free_text: bool = False,
 ) -> DatasetCard:
     """Build a card from a profile, and optionally the sample it was built from.
 
@@ -118,6 +124,9 @@ def build_card(
     describes the data, just without either. Pass ``include_examples=False`` to
     omit sample values entirely, which is the strictest posture short of not
     calling a model at all.
+
+    Free-text columns show ``<text>`` in the examples unless
+    ``include_free_text`` is set: masking finds an email in a note, never a name.
     """
     masked_kinds: set[str] = set()
     redacted = [c.name for c in result.columns if is_sensitive_column(c.name)]
@@ -139,7 +148,8 @@ def build_card(
     if frame is not None:
         card.correlations = _correlations(frame, result)
         if include_examples and examples > 0:
-            card.examples = _examples(frame, result, examples, masked_kinds)
+            hidden = set() if include_free_text else _free_text_columns(result, frame)
+            card.examples = _examples(frame, result, examples, masked_kinds, hidden)
 
     card.masked_kinds = sorted(masked_kinds)
     _fit_budget(card, max_bytes)
@@ -226,8 +236,35 @@ def _correlations(frame: pl.DataFrame, result: Profile) -> list[dict[str, Any]]:
     return found[:MAX_CORRELATIONS]
 
 
+def _free_text_columns(result: Profile, frame: pl.DataFrame) -> set[str]:
+    """Columns whose values are prose: notes, descriptions, people's names.
+
+    The profiler calls a string column that is unique on every row an
+    identifier, and a filled-in description or a column of full names usually
+    is one. Those count as prose when most of their values contain a space,
+    which an order number or a UUID almost never does.
+    """
+    hidden: set[str] = set()
+    for column in result.columns:
+        if column.name not in frame.columns:
+            continue
+        if column.schema.semantic is SemanticType.TEXT:
+            hidden.add(column.name)
+        elif column.schema.semantic is SemanticType.IDENTIFIER:
+            values = frame[column.name].drop_nulls()
+            if values.dtype == pl.String and len(values):
+                spaced = len(values.filter(values.str.contains(r"\s")))
+                if spaced * 2 >= len(values):
+                    hidden.add(column.name)
+    return hidden
+
+
 def _examples(
-    frame: pl.DataFrame, result: Profile, count: int, masked_kinds: set[str]
+    frame: pl.DataFrame,
+    result: Profile,
+    count: int,
+    masked_kinds: set[str],
+    hidden: set[str],
 ) -> list[dict[str, str]]:
     """A few rows, spread across the data rather than taken from the top.
 
@@ -242,6 +279,11 @@ def _examples(
     for index in indices:
         row: dict[str, str] = {}
         for name, value in frame.row(index, named=True).items():
+            # A sensitive name still reads <redacted>, which says more.
+            if name in hidden and value not in (None, "") and not is_sensitive_column(name):
+                masked_kinds.add("text")
+                row[name] = _FREE_TEXT
+                continue
             masked, kinds = mask_value(value, column=name)
             masked_kinds.update(kinds)
             row[name] = _shorten(masked)

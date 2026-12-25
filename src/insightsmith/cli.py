@@ -503,7 +503,7 @@ def forge(
     report = Report(
         source=path,
         profile=profile_result,
-        findings=findings,
+        findings=_ranked_findings(findings),
         unanswered=not_run,
         failed=failed,
         limit=limit if not_run else None,
@@ -521,6 +521,25 @@ def forge(
     )
     for line in written:
         console.print(f"  {line}")
+
+
+#: Caveats that say a finding rests on groups too small to compare.
+_SMALL_GROUPS: Final = frozenset({"tiny-groups", "singleton-groups"})
+
+
+def _ranked_findings(findings: list[Finding]) -> list[Finding]:
+    """Findings that rest on groups too small to compare go after the rest.
+
+    A report's first findings are the ones a reader takes away, and qwen3:8b led
+    its third with groups of n = 1. The sort is stable, so everything else keeps
+    the order it was asked in.
+    """
+
+    def small(finding: Finding) -> bool:
+        caveats = finding.critique.caveats if finding.critique is not None else []
+        return any(caveat.code in _SMALL_GROUPS for caveat in caveats)
+
+    return sorted(findings, key=small)
 
 
 # `report` is what a reader will guess; `forge` is the name. Hidden so the help

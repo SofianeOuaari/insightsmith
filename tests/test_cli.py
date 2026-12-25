@@ -750,6 +750,34 @@ def test_ask_tells_the_narrator_an_attempt_was_refused(tmp_path: Path, monkeypat
     assert seen["refused"] is True
 
 
+def test_forge_puts_findings_on_tiny_groups_after_the_rest() -> None:
+    # FIXES Q8
+    """A headline finding resting on groups of one is not a headline."""
+    from insightsmith.cli import _ranked_findings
+    from insightsmith.critique import Caveat, Critique, Severity, Verdict
+    from insightsmith.report import Finding
+
+    def finding(question: str, *codes: str) -> Finding:
+        caveats = [Caveat(code, Severity.WARNING, code) for code in codes]
+        return Finding(
+            question=question,
+            code="x",
+            critique=Critique(
+                verdict=Verdict.QUALIFIED if caveats else Verdict.SOUND, caveats=caveats
+            ),
+        )
+
+    tiny = finding("by store", "tiny-groups")
+    single = finding("by city", "singleton-groups")
+    plain = finding("by region")
+    skewed = finding("by month", "mean-on-skewed")
+
+    ranked = _ranked_findings([tiny, plain, single, skewed])
+
+    assert [f.question for f in ranked] == ["by region", "by month", "by store", "by city"]
+    assert [f.question for f in _ranked_findings([tiny, plain])] == ["by region", "by store"]
+
+
 def test_a_count_of_eight_still_implies_ideas(tmp_path: Path, monkeypatch) -> None:
     """# FIXES B9: -n 8 equalled the default, so it was taken as no request at all."""
     client = _stub_ideas_provider(monkeypatch)

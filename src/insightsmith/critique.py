@@ -30,6 +30,7 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.profiling import ColumnProfile, Profile
+from insightsmith.profiling.schema import SemanticType
 
 __all__ = [
     "Caveat",
@@ -66,6 +67,19 @@ _BREAKDOWN = re.compile(
 )
 #: How many words after the grouping word may name a column ("market size").
 _BREAKDOWN_WORDS: Final = 3
+#: "which region ...": a question that asks for one member of a column.
+_WHICH = re.compile(r"\bwhich\s+(?:the\s+)?(.+)", re.IGNORECASE)
+#: What a breakdown can be by. A measure after "by" ranks rather than groups.
+_GROUPING: Final = frozenset(
+    {
+        SemanticType.CATEGORICAL,
+        SemanticType.TEMPORAL,
+        SemanticType.BOOLEAN,
+        SemanticType.IDENTIFIER,
+    }
+)
+#: Whole-number columns with these words in their name are periods, not measures.
+_PERIODS: Final = frozenset({"year", "quarter", "month", "week", "day"})
 #: Calls that keep every column of the frame they are called on.
 _ROW_OPERATIONS: Final = frozenset(
     {
@@ -176,7 +190,7 @@ def review(
         _short_trend(question, frame),
         _ungrouped_result(question, profile, frame, value),
         _singleton_groups(frame),
-        _empty_result(frame),
+        _empty_result(frame, code),
     ]
     caveats = [caveat for caveat in found if caveat is not None]
     caveats.sort(key=lambda caveat: _ORDER[caveat.severity])
@@ -355,7 +369,22 @@ def _mean_on_skewed(code: str, profile: Profile) -> Caveat | None:
 
 def _unacknowledged_nulls(code: str, profile: Profile) -> Caveat | None:
     """Polars aggregates skip nulls silently, which quietly changes the denominator."""
-    if _mentions(code, ("drop_nulls", "fill_null", "is_null", "null_count", "drop_nans")):
+    if _mentions(
+        code,
+        (
+            "drop_nulls",
+            "fill_null",
+            "is_null",
+            "null_count",
+            "drop_nans",
+            "dropna",
+            "fillna",
+            "isna",
+            "isnull",
+            "notna",
+            "notnull",
+        ),
+    ):
         return None
     missing = [
         f"{column.name} ({column.null_rate:.0%})"
@@ -526,7 +555,7 @@ def _non_finite(frame: pl.DataFrame | None, value: Any) -> Caveat | None:
     return None
 
 
-def _empty_result(frame: pl.DataFrame | None) -> Caveat | None:
+def _empty_result(frame: pl.DataFrame | None, code: str = "") -> Caveat | None:
     """A column of nothing but nulls is not an answer.
 
     Polars returns null rather than raising when an aggregate meets a type it
@@ -534,10 +563,17 @@ def _empty_result(frame: pl.DataFrame | None) -> Caveat | None:
     produces one null per group and reports success. Observed exactly that: five
     departments, five nulls, verdict sound. Nothing downstream questioned it
     because nothing downstream was looking.
+
+    A column the code selected *for* being null is the exception: a list of the
+    orders whose satisfaction is missing is all null there by design.
     """
     if frame is None or frame.height == 0:
         return None
-    blank = [name for name in frame.columns if frame[name].null_count() == frame.height]
+    blank = [
+        name
+        for name in frame.columns
+        if frame[name].null_count() == frame.height and not _tests_for_nulls(name, code)
+    ]
     if not blank:
         return None
     whole = len(blank) == frame.width
@@ -605,22 +641,58 @@ def _ungrouped_result(
     if frame is None and value is None:
         return None
 
-    columns = {_normalise(column.name): column.name for column in profile.columns}
-    for match in _BREAKDOWN.finditer(question):
+    columns = {_normalise(column.name): column for column in profile.columns}
+    asked_for = {column.name for column in _columns_after(_WHICH, question, columns)}
+    for found in _columns_after(_BREAKDOWN, question, columns):
+        # "largest by revenue" ranks by a measure, and "which region ... by
+        # region" wants one region: both are answered by a single row.
+        if not _groups_rows(found) or found.name in asked_for:
+            continue
+        column = found.name
+        return Caveat(
+            code="ungrouped-result",
+            severity=Severity.SERIOUS,
+            message=(
+                f"the question asks for a breakdown by {column}, but the result "
+                f"is a single row. This is one overall figure, not one per "
+                f"{column}."
+            ),
+        )
+    return None
+
+
+def _columns_after(
+    pattern: re.Pattern[str], question: str, columns: dict[str, ColumnProfile]
+) -> list[ColumnProfile]:
+    """The column each match of ``pattern`` names, trying the longest phrase first."""
+    found = []
+    for match in pattern.finditer(question):
         words = match.group(1).split()
         for size in range(min(_BREAKDOWN_WORDS, len(words)), 0, -1):
             column = columns.get(_normalise(" ".join(words[:size])))
             if column is not None:
-                return Caveat(
-                    code="ungrouped-result",
-                    severity=Severity.SERIOUS,
-                    message=(
-                        f"the question asks for a breakdown by {column}, but the result "
-                        f"is a single row. This is one overall figure, not one per "
-                        f"{column}."
-                    ),
-                )
-    return None
+                found.append(column)
+                break
+    return found
+
+
+def _groups_rows(column: ColumnProfile) -> bool:
+    """Whether rows can be grouped by this column, rather than ranked by it."""
+    if column.schema.semantic in _GROUPING:
+        return True
+    if column.schema.dtype.startswith(("Int", "UInt")):
+        spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", column.name).lower()
+        return any(word in _PERIODS for word in re.findall(r"[a-z]+", spaced))
+    return False
+
+
+def _tests_for_nulls(column: str, code: str) -> bool:
+    """``pl.col("x").is_null()``, ``["x"].isna()`` or ``["x"].isnull()`` in the code."""
+    name = re.escape(column)
+    return bool(
+        re.search(rf"""pl\.col\(\s*["']{name}["']\s*\)\.is_null\(\)""", code)
+        or re.search(rf"""\[\s*["']{name}["']\s*\]\.(?:isna|isnull)\(\)""", code)
+    )
 
 
 def _normalise(text: str) -> str:

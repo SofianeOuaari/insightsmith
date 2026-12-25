@@ -241,6 +241,15 @@ def test_code_that_handles_its_nulls_is_not_lectured(tmp_path: Path) -> None:
     assert "unacknowledged-nulls" not in _codes(caveats)
 
 
+def test_pandas_null_handling_is_recognised(tmp_path: Path) -> None:
+    # FIXES Q4
+    rows = "\n".join(f"r{i % 3},{'' if i % 4 == 3 else i}" for i in range(60))
+    profile, _ = _profile(tmp_path, f"region,satisfaction\n{rows}\n")
+
+    code = "result = df.dropna(subset=['satisfaction'])['satisfaction'].mean()"
+    assert "unacknowledged-nulls" not in _codes(review(question="q", code=code, profile=profile))
+
+
 def _gappy(tmp_path: Path):
     """satisfaction is missing in 23 rows of 100; revenue is complete."""
     rows = "\n".join(f"r{i % 3},{i * 2},{'' if i % 100 >= 77 else i % 10}" for i in range(100))
@@ -586,6 +595,56 @@ def test_a_rate_is_not_mistaken_for_a_breakdown(yearly) -> None:
     assert "ungrouped-result" not in _codes(caveats)
 
 
+def test_by_a_measure_is_a_ranking_not_a_breakdown(sales) -> None:
+    # FIXES Q4
+    """ "largest by revenue" orders the regions; one row is the right answer."""
+    profile, _ = sales
+    caveats = review(
+        question="Which region is the largest by revenue?",
+        code='result = df.group_by("region").agg(pl.col("revenue").sum()).top_k(1, by="revenue")',
+        profile=profile,
+        frame=pl.DataFrame({"region": ["r3"], "revenue": [1500.0]}),
+    )
+    assert "ungrouped-result" not in _codes(caveats)
+
+
+def test_by_a_category_is_still_a_breakdown(sales) -> None:
+    # FIXES Q4
+    profile, _ = sales
+    caveats = review(
+        question="Average revenue by region",
+        code='result = df["revenue"].mean()',
+        profile=profile,
+        value=88.5,
+    )
+    assert "ungrouped-result" in _codes(caveats)
+
+
+def test_which_column_by_that_column_is_one_row_by_design(sales) -> None:
+    # FIXES Q4
+    profile, _ = sales
+    caveats = review(
+        question="Which region has the highest margin by region?",
+        code="x",
+        profile=profile,
+        frame=pl.DataFrame({"region": ["r3"], "margin": [59.5]}),
+    )
+    assert "ungrouped-result" not in _codes(caveats)
+
+
+def test_a_year_column_is_still_a_breakdown_though_it_is_a_number(yearly) -> None:
+    # FIXES Q4
+    """Whole-number periods group rows; they are not measures."""
+    profile, _ = yearly
+    caveats = review(
+        question="What is the average number of compliance violations by year?",
+        code="x",
+        profile=profile,
+        value=12.3,
+    )
+    assert "ungrouped-result" in _codes(caveats)
+
+
 def test_a_question_with_no_grouping_word_is_left_alone(yearly) -> None:
     profile, _ = yearly
     caveats = review(
@@ -689,6 +748,33 @@ def test_a_partly_null_column_is_left_alone(sales) -> None:
     assert "empty-result" not in _codes(
         review(question="q", code="x", profile=profile, frame=frame)
     )
+
+
+def test_listing_the_rows_where_a_column_is_missing_is_not_empty(sales) -> None:
+    # FIXES Q4
+    """The blank column is the point of the answer, not a failed aggregate."""
+    profile, _ = sales
+    frame = pl.DataFrame(
+        {"order_id": [100007, 100219], "satisfaction": pl.Series([None, None], dtype=pl.Float64)}
+    )
+    for code in (
+        'result = df.filter(pl.col("satisfaction").is_null()).select("order_id", "satisfaction")',
+        "result = df[df['satisfaction'].isna()][['order_id', 'satisfaction']]",
+        'result = df[df["satisfaction"].isnull()][["order_id", "satisfaction"]]',
+    ):
+        assert "empty-result" not in _codes(
+            review(question="q", code=code, profile=profile, frame=frame)
+        ), code
+
+
+def test_an_aggregate_of_text_is_still_empty(sales) -> None:
+    # FIXES Q4
+    profile, _ = sales
+    frame = pl.DataFrame(
+        {"region": ["a", "b"], "text_col": pl.Series([None, None], dtype=pl.String)}
+    )
+    code = 'result = df.group_by("region").agg(pl.col("text_col").mean())'
+    assert "empty-result" in _codes(review(question="q", code=code, profile=profile, frame=frame))
 
 
 def test_an_empty_result_sends_the_snippet_back(tmp_path: Path, sales) -> None:

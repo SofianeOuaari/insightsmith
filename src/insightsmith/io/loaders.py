@@ -53,9 +53,10 @@ _MILESTONES: Final[dict[Format, str]] = {
     Format.HTML: "HTML tables arrive in 1.1.0",
     Format.ORC: "ORC arrives in 1.1.0",
     Format.HDF5: "HDF5 arrives in 1.1.0",
-    Format.SPSS: "SPSS/Stata/SAS arrive in 0.9.0",
-    Format.STATA: "SPSS/Stata/SAS arrive in 0.9.0",
-    Format.SAS: "SPSS/Stata/SAS arrive in 0.9.0",
+    # No release is named: the one these were planned for shipped without them.
+    Format.SPSS: "export it to CSV or Parquet for now",
+    Format.STATA: "export it to CSV or Parquet for now",
+    Format.SAS: "export it to CSV or Parquet for now",
     Format.ODS: "only OOXML spreadsheets are supported; re-save as .xlsx",
     Format.ZIP: "point at a single member instead of the archive",
     Format.UNKNOWN: "the format could not be determined",

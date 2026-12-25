@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import polars as pl
 import pytest
 
+from insightsmith import __version__
 from insightsmith.errors import UnsupportedFormatError
-from insightsmith.io.loaders import load
+from insightsmith.io.loaders import _MILESTONES, load
 from insightsmith.io.sniff import Format, sniff
 
 
@@ -222,3 +224,17 @@ def test_polish_text_loads_intact(tmp_path: Path) -> None:
     path.write_bytes(text.encode("cp1250"))
 
     assert load(sniff(path)).collect()["miasto"][-1] == "Łódź"
+
+
+def _release(text: str) -> tuple[int, ...]:
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", text)
+    assert found is not None, text
+    return tuple(int(part) for part in found.groups())
+
+
+def test_no_message_promises_a_release_that_already_shipped() -> None:
+    # 1.0.0 still told an SPSS user that support "arrives in 0.9.0".
+    current = _release(__version__)
+    for fmt, reason in _MILESTONES.items():
+        for promised in re.findall(r"\d+\.\d+\.\d+", reason):
+            assert _release(promised) > current, f"{fmt.value}: {reason}"

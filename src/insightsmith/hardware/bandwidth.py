@@ -18,12 +18,31 @@ __all__ = ["BANDWIDTH_GB_S", "SYSTEM_MEMORY_GB_S", "lookup_device", "lookup_syst
 
 #: Device name pattern -> theoretical peak bandwidth in GB/s (vendor specs).
 #: Patterns are matched case-insensitively against the reported device name.
+#: The most specific match wins, so a laptop pattern beats its desktop one. A
+#: laptop card has a narrower bus than the desktop card of the same name; where
+#: no laptop figure is listed, the desktop pattern refuses "laptop" rather than
+#: lend it a number it does not have.
 BANDWIDTH_GB_S: Final[dict[str, float]] = {
     r"rtx\s*4090": 1008.0,
     r"rtx\s*4080": 717.0,
+    r"rtx\s*4070": 504.0,
+    r"rtx\s*4070\s*ti\s*super": 672.0,
+    r"rtx\s*4070\s*laptop": 256.0,
+    r"rtx\s*4060": 272.0,
+    r"rtx\s*4060\s*ti": 288.0,
+    r"rtx\s*4060\s*laptop": 256.0,
+    r"rtx\s*5090(?!.*laptop)": 1792.0,
+    r"rtx\s*5080(?!.*laptop)": 960.0,
+    r"rtx\s*5070\s*ti(?!.*laptop)": 896.0,
+    r"rtx\s*5070(?!.*laptop)": 672.0,
+    r"rtx\s*5060\s*ti(?!.*laptop)": 448.0,
+    r"rtx\s*5060(?!.*laptop)": 448.0,
+    r"rtx\s*5050(?!.*laptop)": 320.0,
     r"rtx\s*3090": 936.0,
     r"a100": 1555.0,
     r"h100": 3350.0,
+    r"l40s": 864.0,
+    r"rtx\s*a6000": 768.0,
     r"\bm1\b": 68.25,
     r"m1\s*pro": 200.0,
     r"m1\s*max": 400.0,
@@ -35,6 +54,11 @@ BANDWIDTH_GB_S: Final[dict[str, float]] = {
     r"\bm3\b": 100.0,
     r"m3\s*pro": 150.0,
     r"m3\s*max": 400.0,
+    r"\bm4\b": 120.0,
+    r"m4\s*pro": 273.0,
+    # The 16-core part. The 14-core M4 Max has 410; the name does not say which,
+    # and M3 Max above is listed the same way.
+    r"m4\s*max": 546.0,
 }
 
 #: System RAM bandwidth by memory generation, dual channel (GB/s).

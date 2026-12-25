@@ -25,7 +25,8 @@ __all__ = [
     "parse_rocm_smi",
 ]
 
-_MIB_PER_GB: Final = 1000.0  # nvidia-smi reports MiB; GB here is decimal, as in §4
+#: nvidia-smi reports MiB (2**20 bytes); GB here is decimal (10**9), as in §4.
+_GB_PER_MIB: Final = 1.048576 / 1000
 _BYTES_PER_GB: Final = 1e9
 #: Apple's unified memory is shared with the OS; this is the share a model may use.
 APPLE_USABLE_SHARE: Final = 0.70
@@ -69,9 +70,9 @@ def parse_nvidia_smi(text: str) -> list[Accelerator]:
             Accelerator(
                 vendor=Vendor.NVIDIA,
                 name=parts[0],
-                memory_total_gb=None if total is None else total / _MIB_PER_GB,
+                memory_total_gb=None if total is None else total * _GB_PER_MIB,
                 memory_free_gb=(
-                    None if total is None or used is None else (total - used) / _MIB_PER_GB
+                    None if total is None or used is None else (total - used) * _GB_PER_MIB
                 ),
                 compute_capability=parts[3] if len(parts) > 3 and parts[3] else None,
             )

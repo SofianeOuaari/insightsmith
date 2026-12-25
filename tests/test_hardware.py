@@ -119,7 +119,8 @@ def test_nvidia_smi() -> None:
     gpu = gpus[0]
     assert gpu.vendor is Vendor.NVIDIA
     assert "A2000" in gpu.name
-    assert gpu.memory_total_gb == pytest.approx(4.096)
+    # FIXES H3: nvidia-smi reports MiB, and 4096 MiB is 4.295 decimal GB.
+    assert gpu.memory_total_gb == pytest.approx(4096 * 1.048576 / 1000)
     assert gpu.memory_free_gb is not None and gpu.memory_free_gb < gpu.memory_total_gb
     assert gpu.compute_capability == "8.6"
 
@@ -215,6 +216,40 @@ def test_installed_models_when_ollama_is_absent(monkeypatch) -> None:
 def test_bandwidth_prefers_the_most_specific_match() -> None:
     assert lookup_device("Apple M2 Max") == 400.0
     assert lookup_device("Apple M2") == 100.0
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("NVIDIA GeForce RTX 4070", 504.0),
+        ("NVIDIA GeForce RTX 4070 Ti SUPER", 672.0),
+        ("NVIDIA GeForce RTX 4070 Laptop GPU", 256.0),
+        ("NVIDIA GeForce RTX 4060", 272.0),
+        ("NVIDIA GeForce RTX 4060 Ti", 288.0),
+        ("NVIDIA GeForce RTX 4060 Laptop GPU", 256.0),
+        ("NVIDIA GeForce RTX 5090", 1792.0),
+        ("NVIDIA GeForce RTX 5080", 960.0),
+        ("NVIDIA GeForce RTX 5070 Ti", 896.0),
+        ("NVIDIA GeForce RTX 5070", 672.0),
+        ("NVIDIA GeForce RTX 5060 Ti", 448.0),
+        ("NVIDIA GeForce RTX 5060", 448.0),
+        ("NVIDIA GeForce RTX 5050", 320.0),
+        ("NVIDIA L40S", 864.0),
+        ("NVIDIA RTX A6000", 768.0),
+        ("Apple M4", 120.0),
+        ("Apple M4 Pro", 273.0),
+        ("Apple M4 Max", 546.0),
+    ],
+)
+def test_bandwidth_of_common_laptop_and_workstation_gpus(name: str, expected: float) -> None:
+    # FIXES H3
+    assert lookup_device(name) == expected
+
+
+def test_a_laptop_gpu_is_never_given_its_desktop_bandwidth() -> None:
+    # FIXES H3: same name, a narrower bus. Unknown beats a desktop figure.
+    assert lookup_device("NVIDIA GeForce RTX 4070 Laptop GPU") != lookup_device("RTX 4070")
+    assert lookup_device("NVIDIA GeForce RTX 5090 Laptop GPU") is None
 
 
 def test_bandwidth_of_unknown_device_is_none() -> None:

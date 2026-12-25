@@ -98,8 +98,9 @@ tries again, up to three times.
 
 <img src="https://raw.githubusercontent.com/SofianeOuaari/insightsmith/main/assets/chart-example.png" alt="A bar chart produced by ismith ask --chart" width="620">
 
-Useful flags: `--approve` (see the code before it runs), `--no-code`, `--critique/--no-critique`,
-`--engine polars|pandas|fireducks`, `--chart`, `--dark`, `--json`.
+Useful flags: `--approve` (see the code before it runs; `chat` and `forge` take it
+too), `--no-code`, `--critique/--no-critique`, `--engine polars|pandas|fireducks`,
+`--chart`, `--dark`, `--json`.
 
 ### Hold a conversation
 
@@ -180,6 +181,11 @@ ismith doctor        # GPU, RAM, and the models that fit
 ismith models        # which model answers as coder, critic, narrator
 ```
 
+Both also show how much memory each model you configured needs. Before the
+first question, `ask`, `chat` and `forge` check that number against what is
+free. If the model won't fit they stop and say so, because Ollama would load it
+anyway and swap until the machine freezes. `--force` loads it regardless.
+
 ## Configuration
 
 `~/.insightsmith/config.toml`, written on first run and commented.
@@ -195,6 +201,10 @@ cheap   = "ollama/qwen3:8b"   # the narrator and other short replies
 
 [budget]
 local_only = true          # a remote model becomes a hard error
+
+[ollama]
+num_ctx = 8192             # less saves memory on a small machine
+timeout = 300              # seconds per reply; raise it if your machine is slow
 ```
 
 Top-level keys come before the first `[table]`, as TOML requires.

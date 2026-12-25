@@ -21,6 +21,7 @@ from typing import Any, Final
 import polars as pl
 
 from insightsmith.engine import Engine
+from insightsmith.execution.isolation import Isolation
 from insightsmith.profiling import Profile
 from insightsmith.profiling.card import DatasetCard
 from insightsmith.profiling.pii import mask_value
@@ -87,6 +88,8 @@ class SessionState:
     charts: bool = False
     show_code: bool = True
     critique: bool = True
+    #: ``[sandbox] isolation`` from the config, for every snippet this session runs.
+    isolation: Isolation = Isolation.AUTO
 
     def record(self, turn: Turn) -> None:
         self.turns.append(turn)

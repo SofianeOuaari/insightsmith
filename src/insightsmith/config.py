@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from insightsmith.engine import Engine
 from insightsmith.errors import ConfigError
+from insightsmith.execution.isolation import Isolation
 
 if sys.version_info >= (3, 11):  # pragma: no cover - trivial version shim
     import tomllib
@@ -30,6 +31,7 @@ __all__ = [
     "Budget",
     "Config",
     "OllamaSettings",
+    "SandboxSettings",
     "config_path",
     "ensure_config",
     "load_config",
@@ -39,14 +41,18 @@ DEFAULT_CONFIG_PATH: Final = Path.home() / ".insightsmith" / "config.toml"
 #: Roles the router knows about. Config may name a subset.
 ROLES: Final = ("planner", "coder", "critic", "cheap", "vision", "reasoner", "embed")
 
-#: Role names the README once documented. The agents read ``planner`` and
-#: ``cheap``; these load as those, with a warning.
-_ROLE_ALIASES: Final = {"ideation": "planner", "narrator": "cheap"}
-#: Keys the loader reads. Anything else is a typo or a key in the wrong table.
+#: Role names the README once documented. 0.9 read them with a warning; from
+#: 1.0.0 they are refused, with the name that replaced them.
+_RENAMED_ROLES: Final = {"ideation": "planner", "narrator": "cheap"}
+#: Every key the loader reads, frozen at 1.0.0. Anything else is a typo or a
+#: key in the wrong table, and is an error: a setting that silently does nothing
+#: is worse than one that refuses to load.
 _TOP_LEVEL_KEYS: Final = frozenset(
-    {"engine", "local_only", "roles", "budget", "base_urls", "ollama"}
+    {"engine", "local_only", "roles", "budget", "base_urls", "ollama", "sandbox"}
 )
-_BUDGET_KEYS: Final = frozenset({"max_usd_per_session", "local_only", "engine"})
+_BUDGET_KEYS: Final = frozenset({"max_usd_per_session", "local_only"})
+_OLLAMA_KEYS: Final = frozenset({"num_ctx", "timeout"})
+_SANDBOX_KEYS: Final = frozenset({"isolation"})
 
 #: The ``num_ctx`` every Ollama request asks for unless it needs more. Ollama
 #: reloads the model whenever ``num_ctx`` changes, and sizing each request to its
@@ -79,6 +85,12 @@ class OllamaSettings:
 
 
 @dataclass(slots=True)
+class SandboxSettings:
+    #: OS isolation for generated code: bubblewrap on Linux, where it works.
+    isolation: Isolation = Isolation.AUTO
+
+
+@dataclass(slots=True)
 class Config:
     roles: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_ROLES))
     budget: Budget = field(default_factory=Budget)
@@ -87,6 +99,7 @@ class Config:
     #: Extra or overriding base URLs for OpenAI-compatible backends.
     base_urls: dict[str, str] = field(default_factory=dict)
     ollama: OllamaSettings = field(default_factory=OllamaSettings)
+    sandbox: SandboxSettings = field(default_factory=SandboxSettings)
     path: Path | None = None
 
     def model_for(self, role: str) -> str | None:
@@ -131,6 +144,13 @@ local_only = false
 # Seconds to wait for a reply. Raise it on a slow or busy machine. Loading the
 # model before the first question gets three times as long.
 # timeout = 300
+
+[sandbox]
+# On Linux, generated code runs inside bubblewrap when it is installed: no
+# network, and none of your files except its own scratch folder. "auto" uses it
+# when it works and says so when it does not, "required" refuses to run code
+# without it, and "off" never uses it. macOS and Windows have no such layer.
+# isolation = "auto"
 """
 
 
@@ -193,30 +213,27 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         except (tomllib.TOMLDecodeError, OSError) as exc:
             raise ConfigError(f"could not read {target}: {exc}") from exc
 
-    for key in payload:
-        if key not in _TOP_LEVEL_KEYS:
-            _warn(f"{target}: unknown top-level key {key!r} is ignored (an error from 1.0.0)")
+    _check_keys(target, None, payload, _TOP_LEVEL_KEYS)
 
-    given = payload.get("roles") or {}
+    given = _table(target, payload, "roles")
     roles = dict(_DEFAULT_ROLES)
     for role, model in given.items():
         if not isinstance(model, str):
             raise ConfigError(f"roles.{role} must be a string, got {type(model).__name__}")
-        if role in _ROLE_ALIASES:
-            real = _ROLE_ALIASES[role]
-            if real in given:
-                _warn(f"{target}: roles.{role} is deprecated and ignored: roles.{real} is set")
-                continue
-            _warn(f"{target}: roles.{role} is deprecated; it is read as roles.{real}")
-            role = real
-        elif role not in ROLES:
+        if role in _RENAMED_ROLES:
+            raise ConfigError(
+                f"{target}: roles.{role} is no longer read. It is roles.{_RENAMED_ROLES[role]} now"
+            )
+        if role not in ROLES:
             raise ConfigError(f"{target}: unknown role {role!r}. The roles are: {', '.join(ROLES)}")
         roles[role] = model
 
-    raw_budget = payload.get("budget") or {}
-    for key in raw_budget:
-        if key not in _BUDGET_KEYS:
-            _warn(f"{target}: unknown key budget.{key} is ignored (an error from 1.0.0)")
+    raw_budget = _table(target, payload, "budget")
+    if "engine" in raw_budget:
+        raise ConfigError(
+            f"{target}: engine is set under [budget]. It belongs at the top level, above [roles]"
+        )
+    _check_keys(target, "budget", raw_budget, _BUDGET_KEYS)
     budget = Budget(
         max_usd_per_session=float(raw_budget.get("max_usd_per_session", 0.50)),
         local_only=bool(raw_budget.get("local_only", False)),
@@ -229,15 +246,6 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         budget.local_only = True
 
     raw_engine = payload.get("engine")
-    if "engine" in raw_budget:
-        if raw_engine is None:
-            raw_engine = raw_budget["engine"]
-            _warn(
-                f"{target}: engine is set under [budget]. It was used, but it belongs at "
-                "the top level, above [roles]"
-            )
-        else:
-            _warn(f"{target}: budget.engine is ignored; the top-level engine is set")
     if raw_engine is None:
         raw_engine = Engine.POLARS.value
     try:
@@ -246,7 +254,8 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
         known = ", ".join(sorted(member.value for member in Engine))
         raise ConfigError(f"engine must be one of {known}, got {raw_engine!r}") from exc
 
-    raw_ollama = payload.get("ollama") or {}
+    raw_ollama = _table(target, payload, "ollama")
+    _check_keys(target, "ollama", raw_ollama, _OLLAMA_KEYS)
     num_ctx = raw_ollama.get("num_ctx", DEFAULT_NUM_CTX)
     if isinstance(num_ctx, bool) or not isinstance(num_ctx, int) or num_ctx <= 0:
         raise ConfigError(f"{target}: ollama.num_ctx must be a positive whole number")
@@ -254,21 +263,55 @@ def load_config(path: Path | None = None, *, environ: Mapping[str, str] | None =
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError(f"{target}: ollama.timeout must be a positive number of seconds")
 
+    raw_sandbox = _table(target, payload, "sandbox")
+    _check_keys(target, "sandbox", raw_sandbox, _SANDBOX_KEYS)
+    raw_isolation = raw_sandbox.get("isolation", Isolation.AUTO.value)
+    try:
+        isolation = Isolation(str(raw_isolation))
+    except ValueError as exc:
+        known = ", ".join(member.value for member in Isolation)
+        raise ConfigError(
+            f"{target}: sandbox.isolation must be one of {known}, got {raw_isolation!r}"
+        ) from exc
+
     config = Config(
         roles=roles,
         budget=budget,
         engine=engine,
-        base_urls=dict(payload.get("base_urls") or {}),
+        base_urls=dict(_table(target, payload, "base_urls")),
         ollama=OllamaSettings(num_ctx=num_ctx, timeout=float(timeout)),
+        sandbox=SandboxSettings(isolation=isolation),
         path=target if target.is_file() else None,
     )
     _enforce_local_only(config, env)
     return config
 
 
-def _warn(message: str) -> None:
-    """A mistake that loads anyway, said on stderr so ``--json`` output stays clean."""
-    print(f"insightsmith: warning: {message}", file=sys.stderr)
+def _table(target: Path, payload: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    """``[name]`` from the file, empty when absent.
+
+    Raises:
+        ConfigError: if ``name`` was written as a plain value, not a table.
+    """
+    value = payload.get(name)
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"{target}: {name} must be a table, written as [{name}] on its own line")
+    return value
+
+
+def _check_keys(
+    target: Path, table: str | None, raw: Mapping[str, Any], known: frozenset[str]
+) -> None:
+    """Refuse a key the loader does not read, and say which ones it does."""
+    for key in raw:
+        if key not in known:
+            name = f"{table}.{key}" if table else key
+            where = f"of [{table}]" if table else "at the top level"
+            raise ConfigError(
+                f"{target}: unknown key {name!r}. The keys {where} are: {', '.join(sorted(known))}"
+            )
 
 
 def _enforce_local_only(config: Config, environ: Mapping[str, str]) -> None:

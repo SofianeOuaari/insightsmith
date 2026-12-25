@@ -6,7 +6,6 @@
 
 **An agentic data consultant that runs on your own machine.**
 
-[![PyPI](https://img.shields.io/pypi/v/insightsmith.svg)](https://pypi.org/project/insightsmith/)
 [![Python](https://img.shields.io/pypi/pyversions/insightsmith.svg)](https://pypi.org/project/insightsmith/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -93,8 +92,10 @@ ismith ask data/sales.csv "average order value by segment" --engine pandas
 ```
 
 The code is generated, checked by an AST gate, run in a sandboxed subprocess, and
-printed alongside the answer. If it crashes, the traceback is fed back and it
-tries again, up to three times.
+printed alongside the answer. On Linux with bubblewrap installed, that subprocess
+also gets no network and can't see any of your files beyond its own copy of the
+data. If it crashes, the traceback is fed back and it tries again, up to three
+times.
 
 <img src="https://raw.githubusercontent.com/SofianeOuaari/insightsmith/main/assets/chart-example.png" alt="A bar chart produced by ismith ask --chart" width="620">
 
@@ -178,7 +179,7 @@ sample and re-running will not reproduce the numbers.
 
 ```bash
 ismith doctor        # GPU, RAM, and the models that fit
-ismith models        # which model answers as coder, critic, narrator
+ismith models        # which model answers as planner, coder, critic
 ```
 
 Both also show how much memory each model you configured needs. Before the
@@ -205,10 +206,15 @@ local_only = true          # a remote model becomes a hard error
 [ollama]
 num_ctx = 8192             # less saves memory on a small machine
 timeout = 300              # seconds per reply; raise it if your machine is slow
+
+[sandbox]
+isolation = "auto"         # auto | required | off; bubblewrap, Linux only
 ```
 
-Top-level keys come before the first `[table]`, as TOML requires.
-`INSIGHTSMITH_LOCAL_ONLY=1` turns `local_only` on from the environment.
+Top-level keys come before the first `[table]`, as TOML requires. A key
+insightsmith doesn't know is an error that lists the keys it does, so a typo
+can't be silently ignored. `INSIGHTSMITH_LOCAL_ONLY=1` turns `local_only` on
+from the environment.
 
 ## As a library
 
@@ -222,6 +228,94 @@ frame = load(spec)  # a Polars LazyFrame; nothing read yet
 result = profile(spec)
 print(result.summary())
 ```
+
+What `insightsmith` exports at the top level (its `__all__`) is the public API,
+and it follows semantic versioning. The submodules are internal and can change
+in any release.
+
+## JSON output
+
+`look`, `ask`, `doctor` and `models` take `--json`. Stdout then carries one JSON
+object and nothing else, so it pipes straight into `jq`; progress and warnings
+go to stderr. When a command fails, stdout stays empty, the exit code is 1 and
+the error is on stderr.
+
+Every object starts with `schema_version`, which is `1` for now. It goes up
+only when a field is removed, renamed or changes meaning. New fields can appear
+without it changing, so skip any key you don't recognise. Sizes ending in `_gb`
+are decimal gigabytes, and rates are fractions from 0 to 1.
+
+**`ismith look --json`**
+
+| Field | What it holds |
+|---|---|
+| `source` | What the file turned out to be: `path`, `format`, `encoding`, `compression` (`none`, `gzip`, `zstd` or `zip`), `confidence`, and `warnings`, which say what was assumed when confidence is below 0.8. `dialect` is null except for delimited text, where it has `delimiter`, `quotechar`, `doublequote`, `escapechar`, `has_header`, `decimal`, `thousands`, `comment_prefix` and `line_terminator`. |
+| `n_rows`, `n_columns` | The size of the table. |
+| `estimated` | True when the file was large enough to profile from a sample. |
+| `sampled_rows` | How many rows the statistics were computed on. |
+| `columns` | One object per column, below. |
+| `issues` | Quality problems, each with `kind`, `message`, `severity` (`info` or `warning`) and `column`, which is null for a problem with the whole table. |
+| `candidate_keys` | Columns that are unique and never null, so could serve as a key. |
+| `card`, `card_hash` | Only with `--card` or `--ideas`: the dataset card exactly as a model receives it, and the hash runs are cached by. The card's layout follows the prompts rather than this schema, and can change in any release. |
+| `ideas` | Only with `--ideas`: each idea has `rank`, `question`, `rationale`, `method`, `columns`, `expected_artifact` and `effort`. |
+
+Each column has:
+
+| Field | What it holds |
+|---|---|
+| `schema` | `name`, `dtype` (the Polars type), `semantic` (`numeric`, `boolean`, `temporal`, `categorical`, `text`, `identifier` or `empty`) and `nullable`. A text column read as dates also has `temporal_format`, a strptime pattern, and `temporal_ambiguous`, true when day-first and month-first fit equally well. |
+| `null_count`, `null_rate`, `n_unique` | Missing values, as a count and as a fraction, and how many distinct values there are. |
+| `estimated` | Whether these figures come from a sample. |
+| `numeric` | For numbers: `minimum`, `maximum`, `mean`, `median`, `std`, `q1`, `q3`, `zeros`, `negatives` and `skew`. |
+| `categorical` | `n_unique`, `top` as `[value, count]` pairs, and `imbalance_ratio`, the most common value's count over the least common's. |
+| `temporal` | `earliest`, `latest` and `n_unique`. |
+| `text` | `n_unique`, `min_length`, `max_length`, `mean_length` and `empty_strings`. |
+| `iqr_outliers`, `modified_z_outliers` | Outliers counted two ways: outside the IQR fences, and by the median-based modified z-score. |
+| `numeric_text` | True for a text column where every value parses as a number. |
+
+Of `numeric`, `categorical`, `temporal` and `text`, the ones that don't apply
+are null.
+
+**`ismith ask --json`**
+
+| Field | What it holds |
+|---|---|
+| `question` | The question as asked. |
+| `code` | The code that produced the answer. |
+| `explanation` | The model's short account of that code. |
+| `kind` | `frame` for a table, `value` for a single value, `repr` for something that isn't JSON, or `none`. |
+| `value` | The value, or its Python repr (up to 2000 characters) when `kind` is `repr`. Null for a table. |
+| `rows` | The table as a list of row objects when `kind` is `frame`, otherwise null. |
+| `attempts` | How many tries it took, at most 3. |
+| `narrative` | What the result means, in words. Empty with `--no-narrate`. |
+| `artifacts` | Paths of the figures saved with `--chart`. |
+| `critique` | Null with `--no-critique`. Otherwise `verdict` (`sound`, `qualified` or `unsound`); `confidence`, an index from 0 to 1 computed from the caveats, not a probability; `answered`, the critic model's call on whether the answer addresses the question, null when it wasn't asked; and `caveats`, each with `code`, `severity` (`note`, `warning` or `serious`) and `message`. |
+
+**`ismith doctor --json`**
+
+| Field | What it holds |
+|---|---|
+| `system` | `os_name`, `os_release` and `arch`; `cpu` with `model`, `physical_cores`, `logical_cores` and `max_mhz`; `memory` with `total_gb` and `available_gb`; `disk_free_gb`; and the probe's `warnings`. |
+| `accelerators` | One per GPU: `vendor` (`nvidia`, `amd`, `apple`, `intel` or `unknown`), `name`, `memory_total_gb`, `memory_free_gb`, `compute_capability`, `unified` (memory shared with the CPU, as on Apple silicon) and `confidence`, below 1 when the figures came from a weak source such as lspci. |
+| `context` | The context length the KV cache was sized for, set by `--context`. |
+| `installed` | The models Ollama already has. |
+| `recommendations` | The best fit for each role: `role`, `installed`, the catalog's `model` (`tag`, `params_b`, `n_layers`, `n_kv_heads`, `head_dim`, `context_length`, `default_quant`, `roles`, `architecture`, `license`, `tier`, `source` and `note`), and its `fit`, below. |
+| `configured` | The Ollama models your config names and Ollama has: `role`, `model`, `num_ctx`, then `memory_gb`, `placement`, `free_gb` and `fits_free_memory` as `models` gives them. |
+
+A `fit` has `weights_gb`, `kv_cache_gb` and `total_gb`; the `context` it was
+sized for; `placement` (`gpu`, `unified`, `partial` for split between GPU and
+CPU, or `cpu`); the `device`; `n_gpu_layers` when the model is split;
+`tokens_per_second`, estimated from published memory bandwidth and null when
+that is unknown; a `reason` in words; and `tight`, true when the model fits the
+machine but not the memory free right now.
+
+**`ismith models --json`**
+
+| Field | What it holds |
+|---|---|
+| `config_path` | The config file that was read, or null when none could be written. |
+| `local_only` | Whether remote models are refused. |
+| `roles` | One per role, with `role`, `model` as configured and `reachable`. A reachable role adds `local`, `strategy` (how structured output is asked for: `tool_calling`, `json_mode` or `prompted_json`), `context_window` and `tool_calling`, and for an Ollama model whose size is known, `memory_gb`, `placement`, `free_gb` and `fits_free_memory` (false when loading it now would swap). An unreachable role adds `detail`, saying why. |
 
 ## How it works
 
@@ -260,15 +354,20 @@ Worth stating plainly, in advance.
   bias, or a question that was the wrong question. A clean verdict means nothing
   on the list fired, not that the analysis is sound. Confidence is an index
   computed from the caveats, not a probability that the answer is right.
-- **The sandbox is defence in depth, not a security boundary.** See
-  [SECURITY.md](SECURITY.md). Resource limits are POSIX-only; on Windows the AST
-  gate and the timeout are all there is.
+- **Without bubblewrap, the sandbox is defence in depth, not a security
+  boundary.** On Linux with bubblewrap installed it is a real wall, shared kernel
+  aside. On macOS and Windows it is filters only. See [SECURITY.md](SECURITY.md).
+  Resource limits are POSIX-only; on Windows the AST gate and the timeout are all
+  there is.
 - **Large files are profiled on a sample.** Above a size threshold every affected
   statistic is marked `estimated`. Row counts stay exact, distributions are
   approximate, and an answer computed on such a file carries a caveat.
 - **PII masking is best-effort.** It catches values that look like contact details
-  or identifiers. It cannot recognise a name in free text or an identifier in a
-  format it has not seen. If data must not leave the machine, set `local_only`.
+  or identifiers, but it can't recognise a name. That's why free-text columns,
+  like notes or descriptions, show only their length on the card and never their
+  values. A name in a short category column, or an identifier in a format it
+  hasn't seen, still gets through. If data must not leave the machine, set
+  `local_only`.
 - **`--chart` often has nothing to draw.** Roughly two answers in five are a
   single number, and the chart is skipped with the reason given rather than a
   meaningless figure produced.

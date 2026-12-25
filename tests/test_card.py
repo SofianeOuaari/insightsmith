@@ -391,3 +391,60 @@ def test_numbers_and_dates_are_not_content_masked_but_names_still_win() -> None:
     assert mask_value(datetime.date(2025, 1, 29)) == ("2025-01-29", set())
     assert mask_value(datetime.datetime(2025, 1, 29, 13, 45)) == ("2025-01-29 13:45:00", set())
     assert mask_value(4915112345678, column="phone")[0] == "<redacted>"
+
+
+# --------------------------------------------------------------------------- #
+# free text
+# --------------------------------------------------------------------------- #
+
+
+def _notes_file(tmp_path: Path) -> Path:
+    regions = ("north", "south", "east")
+    rows = [
+        f"{regions[i % 3]},{10 + i},Spoke with Margaret Thornbury about order {i}"
+        for i in range(60)
+    ]
+    rows[4] = "south,14,"  # an empty note
+    path = tmp_path / "notes.csv"
+    path.write_text("region,revenue,notes\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
+def test_free_text_values_stay_off_the_card_by_default(tmp_path: Path) -> None:
+    # FIXES X3
+    card = _card(_notes_file(tmp_path))
+    notes = next(c for c in card.columns if c["name"] == "notes")
+    region = next(c for c in card.columns if c["name"] == "region")
+
+    assert "Thornbury" not in card.to_json()
+    assert notes["type"] == "text"
+    assert notes["length"] and notes["null_rate"] > 0, "only its shape is described"
+    assert card.examples
+    assert {row["notes"] for row in card.examples} <= {"<text>", ""}
+    assert "<text>" in card.to_dict()["masked"]
+    assert region["top"], "a categorical column keeps its top values"
+    assert {row["region"] for row in card.examples} <= {"north", "south", "east"}
+
+
+def test_free_text_can_be_put_back_on_the_card(tmp_path: Path) -> None:
+    # FIXES X3
+    card = _card(_notes_file(tmp_path), include_free_text=True)
+    assert "Thornbury" in card.to_json()
+    assert "<text>" not in card.to_dict().get("masked", [])
+
+
+def test_prose_unique_on_every_row_is_free_text_too(tmp_path: Path) -> None:
+    # FIXES X3: a filled-in description column is unique on every row, which the
+    # profiler reads as an identifier.
+    rows = [
+        f"ORD-{i:04d},{10 + i},Quiet flat near the river; ask for Margaret Thornbury {i}"
+        for i in range(30)
+    ]
+    path = tmp_path / "listings.csv"
+    path.write_text("order_ref,revenue,description\n" + "\n".join(rows) + "\n", encoding="utf-8")
+
+    card = _card(path)
+
+    assert "Thornbury" not in card.to_json()
+    assert {row["description"] for row in card.examples} == {"<text>"}
+    assert all(row["order_ref"].startswith("ORD-") for row in card.examples), "ids still show"

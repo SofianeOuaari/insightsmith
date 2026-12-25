@@ -196,10 +196,12 @@ def sniff(
         IsADirectoryError: if ``path`` is a directory.
     """
     p = Path(path)
+    # Messages, not bare paths: the CLI prints str(exc), and a path alone does
+    # not say what is wrong with it.
     if p.is_dir():
-        raise IsADirectoryError(p)
+        raise IsADirectoryError(f"{p} is a folder, not a data file")
     if not p.exists():
-        raise FileNotFoundError(p)
+        raise FileNotFoundError(f"no such file: {p}")
 
     with p.open("rb") as fh:
         head = fh.read(sample_bytes)

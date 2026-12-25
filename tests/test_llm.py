@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
-from insightsmith.config import config_path, ensure_config, load_config
+from insightsmith.config import ROLES, config_path, ensure_config, load_config
 from insightsmith.errors import BudgetError, ConfigError, ProviderError
 from insightsmith.llm.base import Capabilities, Completion, Message, Usage
 from insightsmith.llm.ollama import OllamaProvider
@@ -756,22 +756,6 @@ def test_the_router_checks_the_address_too(tmp_path: Path, monkeypatch) -> None:
         Router(config=config).route("planner")
 
 
-@pytest.mark.parametrize(("alias", "role"), [("ideation", "planner"), ("narrator", "cheap")])
-def test_the_readme_s_old_role_names_still_load(
-    tmp_path: Path, capsys, alias: str, role: str
-) -> None:
-    """# FIXES B7: people copied `ideation` and `narrator` from the README."""
-    path = tmp_path / "config.toml"
-    path.write_text(f'[roles]\n{alias} = "ollama/tiny:1b"\n', encoding="utf-8")
-
-    config = load_config(path, environ={})
-
-    assert config.roles[role] == "ollama/tiny:1b"
-    assert alias not in config.roles
-    warning = capsys.readouterr().err
-    assert alias in warning and role in warning and "deprecated" in warning
-
-
 def test_an_unknown_role_is_an_error_that_lists_the_real_ones(tmp_path: Path) -> None:
     """# FIXES B7: a misspelt role loaded and was never used."""
     path = tmp_path / "config.toml"
@@ -792,29 +776,6 @@ def test_uncommenting_the_template_s_engine_line_takes_effect(tmp_path: Path) ->
     target.write_text(text.replace('# engine = "polars"', 'engine = "pandas"'), encoding="utf-8")
 
     assert load_config(target, environ={}).engine.value == "pandas"
-
-
-def test_engine_under_budget_is_used_with_a_warning(tmp_path: Path, capsys) -> None:
-    """# FIXES B7: honour what the user meant, and say where it belongs."""
-    path = tmp_path / "config.toml"
-    path.write_text('[budget]\nengine = "pandas"\n', encoding="utf-8")
-
-    assert load_config(path, environ={}).engine.value == "pandas"
-    assert "top level" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    ("body", "key"),
-    [("colour = 1\n", "colour"), ("[budget]\nmax_usd = 1.0\n", "max_usd")],
-)
-def test_an_unknown_key_is_named_in_a_warning(tmp_path: Path, capsys, body: str, key: str) -> None:
-    """# FIXES B7: a warning now, an error from 1.0.0."""
-    path = tmp_path / "config.toml"
-    path.write_text(body, encoding="utf-8")
-
-    load_config(path, environ={})
-
-    assert key in capsys.readouterr().err
 
 
 def _chat_answering(*statuses: int) -> tuple[OllamaProvider, list[int]]:
@@ -1014,4 +975,119 @@ def test_a_timeout_that_is_not_a_positive_number_is_refused(tmp_path: Path, valu
     path.write_text(f"[ollama]\ntimeout = {value}\n")
 
     with pytest.raises(ConfigError, match="timeout"):
+        load_config(path, environ={})
+
+
+# --------------------------------------------------------------------------- #
+# 1.0.0: the config keys are frozen
+# --------------------------------------------------------------------------- #
+
+#: Every key 1.0.0 reads, set to something other than its default.
+EVERY_KEY = """\
+engine = "pandas"
+local_only = false
+
+[roles]
+planner = "ollama/qwen3:8b"
+coder = "ollama/qwen3:8b"
+critic = "ollama/qwen3:8b"
+cheap = "ollama/qwen3.5:2b"
+vision = "ollama/qwen3:8b"
+reasoner = "ollama/qwen3:8b"
+embed = "ollama/qwen3:8b"
+
+[budget]
+max_usd_per_session = 1.25
+local_only = true
+
+[base_urls]
+lmstudio = "http://localhost:1234/v1"
+
+[ollama]
+num_ctx = 4096
+timeout = 120
+
+[sandbox]
+isolation = "required"
+"""
+
+
+def test_a_file_with_every_known_key_loads(tmp_path: Path) -> None:
+    # FIXES X4
+    path = tmp_path / "config.toml"
+    path.write_text(EVERY_KEY, encoding="utf-8")
+
+    config = load_config(path, environ={})
+
+    assert config.engine.value == "pandas"
+    assert config.roles["cheap"] == "ollama/qwen3.5:2b"
+    assert config.budget.max_usd_per_session == 1.25 and config.budget.local_only
+    assert config.base_urls == {"lmstudio": "http://localhost:1234/v1"}
+    assert (config.ollama.num_ctx, config.ollama.timeout) == (4096, 120.0)
+    assert config.sandbox.isolation.value == "required"
+
+
+def test_every_role_on_one_small_local_model_with_local_only_loads(tmp_path: Path) -> None:
+    # FIXES X4: the shape of a minimal private setup must keep loading.
+    roles = "\n".join(f'{role} = "ollama/qwen3.5:2b"' for role in ROLES)
+    path = tmp_path / "config.toml"
+    path.write_text(f"local_only = true\n\n[roles]\n{roles}\n", encoding="utf-8")
+
+    config = load_config(path, environ={})
+
+    assert config.budget.local_only
+    assert set(config.roles.values()) == {"ollama/qwen3.5:2b"}
+
+
+@pytest.mark.parametrize(
+    ("body", "named"),
+    [
+        ("colour = 1\n", "colour"),
+        ("[budget]\nmax_usd = 1.0\n", "budget.max_usd"),
+        ("[ollama]\nnum_context = 4096\n", "ollama.num_context"),
+        ("[sandbox]\nisolate = true\n", "sandbox.isolate"),
+    ],
+)
+def test_an_unknown_key_is_an_error_that_names_it(tmp_path: Path, body: str, named: str) -> None:
+    # FIXES X4
+    path = tmp_path / "config.toml"
+    path.write_text(body, encoding="utf-8")
+
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, environ={})
+
+    assert repr(named) in str(caught.value)
+    assert "are:" in str(caught.value), "the message lists the keys that exist"
+
+
+@pytest.mark.parametrize(("alias", "role"), [("ideation", "planner"), ("narrator", "cheap")])
+def test_the_old_role_names_are_refused_with_their_new_names(
+    tmp_path: Path, alias: str, role: str
+) -> None:
+    # FIXES X4: 0.9 read these with a warning.
+    path = tmp_path / "config.toml"
+    path.write_text(f'[roles]\n{alias} = "ollama/tiny:1b"\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError) as caught:
+        load_config(path, environ={})
+
+    assert f"roles.{alias}" in str(caught.value) and f"roles.{role}" in str(caught.value)
+
+
+def test_engine_under_budget_is_refused_with_where_it_belongs(tmp_path: Path) -> None:
+    # FIXES X4: 0.9 used it with a warning.
+    path = tmp_path / "config.toml"
+    path.write_text('[budget]\nengine = "pandas"\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="top level"):
+        load_config(path, environ={})
+
+
+@pytest.mark.parametrize("table", ["roles", "budget", "ollama", "sandbox", "base_urls"])
+def test_a_table_written_as_a_value_is_an_error(tmp_path: Path, table: str) -> None:
+    # FIXES X4
+    path = tmp_path / "config.toml"
+    path.write_text(f"{table} = 5\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=f"\\[{table}\\]"):
         load_config(path, environ={})

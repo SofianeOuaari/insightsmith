@@ -17,12 +17,22 @@ by accident**: a stray `import os`, a path that walks out of the working
 directory, a loop that never ends, an allocation that takes the machine down.
 That is the realistic failure, and the layers below address it.
 
-**It is not a security boundary against a deliberately malicious prompt.** If
-someone can choose the text sent to your model, treat anything it writes as
-hostile, and do not rely on this sandbox to contain it. Python is not a language
-in which untrusted code can be contained by inspection; a sufficiently determined
-bypass of an AST filter always exists. Use OS-level isolation — a container, a
-VM, a separate unprivileged user — if that is your situation.
+**On Linux with bubblewrap installed, there is also a wall.** The generated
+code runs in namespaces of its own, the mechanism Flatpak uses: no network, a
+read-only view of the system libraries and the Python installation, and a
+scratch folder holding the copy of your data it was handed. That folder is the
+only place it can write anything that outlasts the run. Your home directory,
+`/etc` and the rest of your files are not there to be reached.
+It shares your kernel, so it is container-grade rather than a VM, and a kernel
+exploit would get out.
+
+**Everywhere else, the layers are filters, not a boundary.** On macOS, on
+Windows, and on Linux without bubblewrap, if someone can choose the text sent to
+your model, treat anything it writes as hostile and do not rely on the sandbox
+to contain it. Python is not a language in which untrusted code can be contained
+by inspection; a sufficiently determined bypass of an AST filter always exists.
+Run the whole tool in a container, a VM or as a separate unprivileged user if
+that is your situation.
 
 ## What is actually enforced
 
@@ -32,13 +42,14 @@ VM, a separate unprivileged user — if that is your situation.
 | **Fresh namespace** | The snippet runs in a namespace of its own holding `df`, the engine's alias (`pl` or `pd`), `result` and `fig`, with builtins that omit everything the gate refuses. The runner's own modules and variables are not in it | Every object the snippet can reach is still a Python object, and objects lead to other objects |
 | **Guarded import** | `import` inside the snippet applies the gate's allowlist at runtime: no relative imports, no private names, and no disallowed module reached through an allowed one | It guards the import statement. A module that is already loaded can still be reachable through attributes the gate did not refuse |
 | **Audit hook** | `sys.addaudithook`, installed just before the snippet runs and impossible to remove: refuses starting processes, opening network connections, and loading a native library through `ctypes` unless it is a file inside the Python installation (packages such as scipy and scikit-learn load their own that way on Windows). File writes and filesystem changes are confined to the scratch directory; reads to the scratch directory, the Python installation and `sys.path` | It only sees what Python audits. Native code is invisible to it: polars reads and writes files in Rust and numpy in C, which is why the gate refuses library I/O by name |
-| **Separate process** | `sys.executable -I`, fresh temp directory, scrubbed environment (no credentials, no proxies, no `PYTHON*`), stdin closed | Same user, same filesystem permissions as you |
+| **Separate process** | `sys.executable -I`, fresh temp directory, scrubbed environment (no credentials, no proxies, no `PYTHON*`), stdin closed | Same user, same filesystem permissions as you, unless OS isolation applies |
+| **OS isolation** | On Linux, bubblewrap: its own namespaces, no network, the system and Python read-only, the scratch directory the only writable place, nothing else of your files visible, killed with its parent. See below | **Linux only**, and only where bubblewrap is installed and can start. Shares your kernel |
 | **Wall-clock timeout** | Kills after 60s by default | — |
 | **`RLIMIT_CPU`** | Terminates a looping snippet | **POSIX only** |
 | **`RLIMIT_AS`** | Caps address space at 4 GB | **Linux only** — see below |
 | **`RLIMIT_FSIZE`** | Caps written file size at 256 MB | **POSIX only** |
-| **Data staging** | The snippet gets a Parquet copy in a scratch directory, never a path into your tree | Native code the gate does not recognise can still reach any file your user can |
-| **`--approve`** | Prints the code and waits for you | Off by default for `ismith ask` |
+| **Data staging** | The snippet gets a Parquet copy in a scratch directory, never a path into your tree | Without OS isolation, native code the gate does not recognise can still reach any file your user can |
+| **`--approve`** | Prints the code and waits for you | Off by default for `ask`, `chat` and `forge` |
 
 ### Where it fails
 
@@ -49,9 +60,37 @@ VM, a separate unprivileged user — if that is your situation.
 - **Python cannot be contained by inspection.** Every layer above is a filter.
   Together they stop a model's accidents, and a deliberately crafted bypass of
   all of them is still to be expected.
-- **Untrusted prompts need OS-level isolation, which insightsmith does not
-  provide.** If someone else can choose the text sent to your model, run the
-  whole tool inside a container, a VM or under a separate unprivileged user.
+- **Untrusted prompts need OS-level isolation.** insightsmith provides it on
+  Linux with bubblewrap. Anywhere else, if someone else can choose the text sent
+  to your model, run the whole tool inside a container, a VM or under a separate
+  unprivileged user.
+
+### OS isolation is Linux-only
+
+On Linux, insightsmith runs the child under [bubblewrap](https://github.com/containers/bubblewrap)
+when it is installed (`sudo apt install bubblewrap`, `sudo dnf install bubblewrap`).
+It is set in `~/.insightsmith/config.toml`:
+
+```toml
+[sandbox]
+isolation = "auto"      # the default
+```
+
+- `auto` isolates wherever bubblewrap works. Where it does not, the code runs
+  with the filters alone, and on Linux `ismith` says so once per command.
+- `required` refuses to run generated code without isolation. `ismith` stops
+  before asking the model anything.
+- `off` never isolates.
+
+bubblewrap being installed is not enough on its own. Inside most containers,
+and on systems that restrict unprivileged user namespaces (recent Ubuntu
+releases can, through AppArmor), it cannot start. insightsmith runs
+Python under it once per process to find out, rather than trusting that the
+binary exists. `SandboxResult.isolated` reports whether a given run was isolated.
+
+macOS has `sandbox-exec`, which Apple has deprecated and which could not be
+tested for this release, and Windows has nothing comparable that works without
+administrator rights. On both, the filters above are all there is.
 
 ### The memory cap is Linux-only
 
@@ -73,9 +112,11 @@ memory, and one that writes without bound can fill the disk.
 
 ### The process runs as you
 
-There is no privilege separation. The child has your user's permissions and can
-reach anything you can. The gate and the audit hook are what stand between a
-generated snippet and your home directory, and both are filters, not a jail.
+There is no separate user. Without OS isolation the child has your user's
+permissions and can reach anything you can: the gate and the audit hook are
+what stand between a generated snippet and your home directory, and both are
+filters, not a jail. Under bubblewrap it still runs as you, but your files are
+simply not in the filesystem it can see.
 
 ## Deliberate deviations from the design document
 
@@ -100,8 +141,11 @@ allow `os`, `subprocess` or `multiprocessing`, and by the audit hook instead.
 
 ## What you can do
 
-- Run `ismith ask --approve` to see every snippet before it executes.
+- On Linux, install bubblewrap. Set `isolation = "required"` under `[sandbox]`
+  if code should never run without it.
+- Run `ismith ask --approve` (or `chat` and `forge` with `--approve`) to see
+  every snippet before it executes.
 - Set `local_only = true` in `~/.insightsmith/config.toml` so no data leaves the
   machine.
 - Work on a copy of sensitive data, in a directory containing nothing else.
-- On untrusted input, run the whole tool inside a container.
+- On untrusted input without bubblewrap, run the whole tool inside a container.

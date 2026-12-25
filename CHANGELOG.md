@@ -3,6 +3,43 @@
 All notable changes to this project are documented here. This file is generated
 by [git-cliff](https://github.com/orhun/git-cliff) from the commit history.
 
+## [0.10.0] - 2026-12-25
+
+### Bug fixes
+
+- **critic**: Flag a Pearson correlation that disagrees with Spearman
+- **critic**: Flag nulls filled with a constant
+- **critic**: Flag drop_nulls() over the whole frame
+- **critic**: Stop flagging rankings, null listings and pandas null handling
+- **narrator**: Say a refused question was not answered instead of reading an empty result
+- **privacy**: Keep personal values out of the card, chat history and retry prompts
+- **viz**: Skip one-row charts and give each key combination its own series
+- **cli**: Rank forge findings on tiny groups after the rest
+- **profiling**: Show a text date column's range in the file's own format
+- **io**: Read grouped numbers, 3-decimal prices and late or cp1250 encodings correctly
+- **critic**: Retry a NaN result and put an unsound verdict before the answer
+- **critic**: Recognise a mean written as a sum over a count
+- **hardware**: Convert nvidia-smi MiB correctly and list more GPUs' bandwidth
+
+### Continuous integration
+
+- Run the macOS tests on Python 3.13 only
+
+### Documentation
+
+- **readme**: Drop the CI status badge
+- **readme**: Mention the memory check, --approve on chat and forge, and [ollama]
+
+### Features
+
+- **llm**: Load the Ollama model before the first question, with a configurable timeout
+- **cli**: Add --approve to chat and forge
+- **cli**: Warn before loading a configured model that does not fit in free memory
+
+### Testing
+
+- **viz**: Accept either JSON spelling of a combined series name
+
 ## [0.9.3] - 2026-12-24
 
 ### Bug fixes
